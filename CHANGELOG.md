@@ -1,22 +1,30 @@
 # Changelog
 
-## Unreleased
+## 0.27.0 — 2026-12-21
 
 - Add Cloud Rust Build Swarms (`buildr swarm ...` and 10 `buildr_swarm_*` MCP
   tools, plus `buildr mcp serve --profile swarm`) to offload Rust `check`,
   `clippy`, `test`, `build`, `verify`, and custom commands to parallel StateSet
   Sandbox cloud workers while reserving zero local workstation CPU/RAM slots.
 
-- Add pure-Python Cargo workspace discovery, wave/bin-packing sharding,
-  clean source archives, incremental git dirty-tree delta sync, 3-tier CoW
-  caching (`repo_cache` -> CSI `snapshot` -> `ephemeral`), SHA-256 artifact
-  downloads, structured `rustc`/`cargo test` diagnostic parsing, non-retrying
-  remote reconciliation, and optional Mode 2 agentic fix escalation that saves
-  unified git patches without mutating the local checkout.
+- Add pure-Python Cargo workspace discovery (including nested subdirectory Rust
+  workspaces), wave/bin-packing sharding, clean source archives, incremental
+  `git diff --relative` dirty-tree delta sync, 3-tier CoW caching
+  (`repo_cache` -> CSI `snapshot` with warmed-seed reuse -> `ephemeral`),
+  graceful parallel pool degradation without leaked pods, read-only `429`/`5xx`
+  poll backoff, automatic `rust-toolchain.toml` compatibility on read-only-root
+  pods, SHA-256 artifact downloads, structured `rustc`/`cargo test` diagnostic
+  parsing, non-retrying remote reconciliation, and optional Mode 2 agentic fix
+  escalation that saves unified git patches without mutating the local checkout.
+
+- Honor `STATESET_API_KEY`, `STATESET_BASE_URL` / `STATESET_API_URL`, and
+  read-only fallback to the `stateset-sandbox` CLI profile
+  (`~/.config/stateset-sandbox-nodejs/config.json`).
 
 - Keep cloud swarm state in an isolated WAL store (`swarms.sqlite3`) so the
-  live Buildr queue stays at `SCHEMA_VERSION=2`, and add TUI View 16 (`Cloud
-  swarms`) for Ghostty, Herdr, and tmux panes.
+  live Buildr queue stays at `SCHEMA_VERSION=2`, add TUI View 16 (`Cloud
+  swarms`) for Ghostty, Herdr, and tmux panes, and bundle an example
+  `rust-build-swarm` MCP config and agent skill.
 
 ## 0.26.5 — 2026-10-20
 
