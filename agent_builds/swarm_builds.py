@@ -56,7 +56,7 @@ DEFAULT_WORKSPACE_SIZE = "20Gi"
 DEFAULT_TEMPLATE = "rust"
 DEFAULT_MAX_WORKERS = 4
 DEFAULT_TIMEOUT_SECONDS = 1800
-DEFAULT_POLL_INTERVAL = 1.0
+DEFAULT_POLL_INTERVAL = 2.5
 DEFAULT_FIX_BUDGET_USD = 5.0
 DEFAULT_FIX_PROVIDER = "agy"
 DEFAULT_FIX_ATTEMPTS = 2
@@ -1450,6 +1450,8 @@ def _run_one_build_worker(
     status = "running"
     exit_code = None
     reason = ""
+    poll_tick = 0
+    consecutive_poll_errors = 0
     while True:
         if store.is_cancel_requested(swarm_id) and not cancelled_remote:
             cancelled_remote = True
@@ -1476,7 +1478,30 @@ def _run_one_build_worker(
 
         try:
             info = client.get_process(sb_id, proc_id)
+            consecutive_poll_errors = 0
         except SandboxApiError as err:
+            transient_read = err.status in (429, 502, 503, 504)
+            if (
+                transient_read
+                and consecutive_poll_errors < 8
+                and time.monotonic() < deadline
+            ):
+                consecutive_poll_errors += 1
+                backoff = (
+                    err.retry_after
+                    if err.retry_after is not None and err.retry_after > 0
+                    else min(
+                        30.0,
+                        max(poll_interval, 0.05)
+                        * (2 ** min(consecutive_poll_errors, 4)),
+                    )
+                )
+                time.sleep(
+                    min(
+                        30.0, max(0.02, backoff), max(0.02, deadline - time.monotonic())
+                    )
+                )
+                continue
             state = "uncertain"
             store.update_worker(
                 swarm_id,
@@ -1497,16 +1522,20 @@ def _run_one_build_worker(
                 artifacts=[],
             )
 
-        stdout_offset = drain_stream("stdout", stdout_offset)
-        stderr_offset = drain_stream("stderr", stderr_offset)
-        store.update_worker(
-            swarm_id, wid, stdout_offset=stdout_offset, stderr_offset=stderr_offset
-        )
-
         status = str(info.get("status") or "running").lower()
         exit_code = info.get("exit_code")
         if status in _PROCESS_TERMINAL:
             break
+
+        # Drain incremental logs periodically (every 3rd tick) to stay well below API rate limits
+        if poll_tick % 3 == 0:
+            stdout_offset = drain_stream("stdout", stdout_offset)
+            stderr_offset = drain_stream("stderr", stderr_offset)
+            store.update_worker(
+                swarm_id, wid, stdout_offset=stdout_offset, stderr_offset=stderr_offset
+            )
+        poll_tick += 1
+
         if time.monotonic() >= deadline:
             reason = "Controller wait deadline exceeded; remote outcome unknown"
             store.update_worker(
@@ -1528,6 +1557,9 @@ def _run_one_build_worker(
     # Final log drain
     stdout_offset = drain_stream("stdout", stdout_offset)
     stderr_offset = drain_stream("stderr", stderr_offset)
+    store.update_worker(
+        swarm_id, wid, stdout_offset=stdout_offset, stderr_offset=stderr_offset
+    )
 
     # Determine final state faithfully
     if status in ("lost", "unknown") or (status == "exited" and exit_code is None):
@@ -1985,13 +2017,31 @@ def _run_fix_swarm_body(store, client, swarm_id, poll_interval=DEFAULT_POLL_INTE
         store.update_swarm(swarm_id, state="running", managed_swarm_id=managed_id)
 
         # Poll managed swarm until terminal
+        consecutive_errors = 0
         while True:
             if store.is_cancel_requested(swarm_id):
                 try:
                     client.cancel_managed_swarm(managed_id, stop_sandboxes=True)
                 except SandboxApiError:
                     pass
-            remote = client.get_managed_swarm(managed_id)
+            try:
+                remote = client.get_managed_swarm(managed_id)
+                consecutive_errors = 0
+            except SandboxApiError as err:
+                if err.status in (429, 502, 503, 504) and consecutive_errors < 8:
+                    consecutive_errors += 1
+                    backoff = (
+                        err.retry_after
+                        if err.retry_after is not None and err.retry_after > 0
+                        else min(
+                            30.0,
+                            max(poll_interval, 0.05)
+                            * (2 ** min(consecutive_errors, 4)),
+                        )
+                    )
+                    time.sleep(min(30.0, max(0.02, backoff)))
+                    continue
+                raise
             _sync_managed_workers(store, client, swarm_id, managed_id, remote)
             rstatus = str(remote.get("status") or "").lower()
             if rstatus in _MANAGED_TERMINAL:

@@ -532,10 +532,11 @@ class SandboxClient:
         sandbox_id,
         target="running",
         timeout_seconds=180.0,
-        poll_interval=1.0,
+        poll_interval=2.0,
         cancel_check=None,
     ):
         deadline = time.monotonic() + float(timeout_seconds)
+        consecutive_errors = 0
         while True:
             if cancel_check and cancel_check():
                 raise SandboxApiError(
@@ -543,7 +544,34 @@ class SandboxClient:
                     code="CANCELLED",
                     outcome_unknown=False,
                 )
-            info = self.get_sandbox(sandbox_id)
+            try:
+                info = self.get_sandbox(sandbox_id)
+                consecutive_errors = 0
+            except SandboxApiError as err:
+                if (
+                    err.status in (429, 502, 503, 504)
+                    and consecutive_errors < 8
+                    and time.monotonic() < deadline
+                ):
+                    consecutive_errors += 1
+                    backoff = (
+                        err.retry_after
+                        if err.retry_after is not None and err.retry_after > 0
+                        else min(
+                            30.0,
+                            max(poll_interval, 0.05)
+                            * (2 ** min(consecutive_errors, 4)),
+                        )
+                    )
+                    time.sleep(
+                        min(
+                            30.0,
+                            max(0.05, backoff),
+                            max(0.05, deadline - time.monotonic()),
+                        )
+                    )
+                    continue
+                raise
             status = str(info.get("status") or "").lower()
             if status == target:
                 return info

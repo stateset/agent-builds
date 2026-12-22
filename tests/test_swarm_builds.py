@@ -765,6 +765,51 @@ class CloudRustSwarmTests(unittest.TestCase):
             finally:
                 store.close()
 
+    def test_transient_429_during_readonly_process_poll_backs_off_and_succeeds(self):
+        from agent_builds.sandbox_client import SandboxApiError
+
+        with MockSandboxServer(enable_snapshots=False, enable_repo_caches=False) as srv:
+            client = SandboxClient(base_url=srv.url, api_key="sk-mock-stateset")
+            orig_get_process = client.get_process
+            calls = [0]
+
+            def rate_limited_get_process(sandbox_id, process_id):
+                calls[0] += 1
+                if calls[0] <= 2:
+                    raise SandboxApiError(
+                        "Too many requests, please try again later.",
+                        status=429,
+                        code="HTTP_429",
+                        outcome_unknown=False,
+                        retry_after=0.02,
+                    )
+                return orig_get_process(sandbox_id, process_id)
+
+            client.get_process = rate_limited_get_process
+            store = SwarmStore(self.state_dir)
+            try:
+                swarm_id = swarm_builds.create_build_swarm(
+                    store,
+                    dict(
+                        cwd=str(self.repo),
+                        action="test",
+                        packages=["core"],
+                        cache_mode="none",
+                    ),
+                )
+                swarm_builds.control(
+                    swarm_id,
+                    client=client,
+                    poll_interval=0.02,
+                    state_root=self.state_dir,
+                )
+                res = store.get_swarm(swarm_id)
+                self.assertEqual(res["state"], "succeeded")
+                self.assertEqual(res["worker_counts"]["succeeded"], 1)
+                self.assertGreaterEqual(calls[0], 3)
+            finally:
+                store.close()
+
 
 if __name__ == "__main__":
     unittest.main()
