@@ -93,7 +93,7 @@ SWARM_PLAN_PROPS = dict(
     artifacts=dict(type='array', maxItems=32, items=string(512)),
     cpus=string(32, pattern=r'^(\d+(\.\d+)?|\d+m)$', default='4'),
     memory=string(32, pattern=r'^\d+(Mi|Gi)$', default='8Gi'),
-    ephemeral_storage=string(32, pattern=r'^([1-9]\d*)Gi$', default='20Gi'),
+    ephemeral_storage=string(32, pattern=r'^([1-9]\d*)Gi$', description='Optional pod ephemeral storage (1Gi..50Gi); omit to use the cluster default.'),
     workspace_size=string(32, pattern=r'^([1-9]\d*)Gi$', default='20Gi'),
     timeout_seconds=dict(type='integer', minimum=30, maximum=86400, default=1800),
     template=string(100, default='rust'),
