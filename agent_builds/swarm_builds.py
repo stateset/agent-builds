@@ -58,6 +58,14 @@ DEFAULT_MAX_WORKERS = 4
 DEFAULT_TIMEOUT_SECONDS = 1800
 DEFAULT_POLL_INTERVAL = 2.5
 DEFAULT_FIX_BUDGET_USD = 5.0
+_SWARM_SESSION_NAMESPACE = uuid.UUID("6f48f5a2-8e4c-4c7a-9b31-2f0a1d8c7b55")
+
+
+def swarm_session_id(swarm_id):
+    """Deterministic UUIDv5 session_id attached to every cloud pod created for ``swarm_id``."""
+    return str(uuid.uuid5(_SWARM_SESSION_NAMESPACE, "buildr-swarm:" + str(swarm_id)))
+
+
 DEFAULT_FIX_PROVIDER = "agy"
 DEFAULT_FIX_ATTEMPTS = 2
 
@@ -763,13 +771,15 @@ def _sync_workspace_into_sandbox(
     )
 
 
-def _sandbox_create_payload(definition, durable=False):
+def _sandbox_create_payload(definition, durable=False, session_id=None):
     payload = dict(
         cpus=definition["cpus"],
         memory=definition["memory"],
         timeout_seconds=max(120, min(86400, int(definition["timeout_seconds"]) + 300)),
         env=_base_cargo_env(definition),
     )
+    if session_id:
+        payload["session_id"] = str(session_id)
     if definition.get("image"):
         payload["image"] = definition["image"]
     elif definition.get("template"):
@@ -960,9 +970,12 @@ def _provision_worker_pool(
         if warm_cache:
             seed_id = None
             sync_res = None
+            session_id = swarm_session_id(swarm_id)
             try:
                 seed_resp = client.create_sandbox(
-                    _sandbox_create_payload(definition, durable=True),
+                    _sandbox_create_payload(
+                        definition, durable=True, session_id=session_id
+                    ),
                     idempotency_key="buildr-seed-{}-{}".format(
                         swarm_id, uuid.uuid4().hex[:8]
                     ),
@@ -1102,6 +1115,7 @@ def _provision_worker_pool(
                                 pool_size - 1,
                                 cancel_check,
                                 fallback_notes=fallback_notes,
+                                keep_ids={seed_id},
                             )
                         )
                     except SandboxApiError as eph_err:
@@ -1123,6 +1137,8 @@ def _provision_worker_pool(
                         client.stop_sandbox(seed_id)
                     except SandboxApiError:
                         pass
+                else:
+                    _sweep_session_orphans(client, session_id)
                 fallback_notes.append(
                     "durable snapshot seed unavailable ({}): {}".format(
                         err.code, err.message
@@ -1155,17 +1171,54 @@ def _stop_sandbox_ids(client, sandbox_ids):
             pass
 
 
+def _sweep_session_orphans(client, session_id, keep_ids=None):
+    """Best-effort sweep of active cloud sandboxes tagged with ``session_id`` not in ``keep_ids``."""
+    if not session_id:
+        return [], [], False
+    keep = set(keep_ids or ())
+    stopped: List[str] = []
+    errors: List[str] = []
+    uncertain = False
+    try:
+        active = client.list_sandboxes_by_session(session_id, active_only=True)
+    except SandboxApiError as err:
+        return stopped, ["list_sandboxes: " + err.code], bool(err.outcome_unknown)
+    for entry in active:
+        sb_id = entry.get("sandbox_id") or entry.get("id")
+        if not sb_id or sb_id in keep:
+            continue
+        try:
+            client.stop_sandbox(sb_id)
+            stopped.append(sb_id)
+        except SandboxApiError as err:
+            if err.status != 404:
+                errors.append("{}: {}".format(sb_id, err.code))
+                if err.outcome_unknown:
+                    uncertain = True
+    return stopped, errors, uncertain
+
+
 def _collect_sandbox_pool(
-    client, count, worker_fn, cancel_check, fallback_notes=None, label="cloud"
+    client,
+    count,
+    worker_fn,
+    cancel_check,
+    fallback_notes=None,
+    label="cloud",
+    session_id=None,
+    keep_ids=None,
 ):
     """Provision up to ``count`` sandboxes in parallel without leaking siblings on partial failure.
 
     Always drains every in-flight create/fork future so no late-finishing pod is
-    orphaned. If at least one worker reaches ``running`` and the swarm was not
-    cancelled, degrades gracefully to the healthy subset and records a note.
+    orphaned. When a create error occurs (such as a client-side HTTP read timeout
+    whose pod still finished booting server-side), sweeps ``session_id`` to stop
+    any unreturned orphan pods. If at least one worker reaches ``running`` and
+    the swarm was not cancelled, degrades gracefully to the healthy subset.
     """
     lock = threading.Lock()
     tracked_ids: List[str] = []
+    preserved = set(keep_ids or ())
 
     def _track(sb_id):
         with lock:
@@ -1187,6 +1240,7 @@ def _collect_sandbox_pool(
                     errors.append(exc)
     except BaseException:
         _stop_sandbox_ids(client, list(tracked_ids))
+        _sweep_session_orphans(client, session_id, keep_ids=preserved)
         raise
 
     cancelled = bool(cancel_check and cancel_check()) or any(
@@ -1194,6 +1248,7 @@ def _collect_sandbox_pool(
     )
     if cancelled:
         _stop_sandbox_ids(client, list(tracked_ids))
+        _sweep_session_orphans(client, session_id, keep_ids=preserved)
         raise SandboxApiError(
             "Cancelled during sandbox provisioning",
             code="CANCELLED",
@@ -1204,6 +1259,17 @@ def _collect_sandbox_pool(
     stray_ids = [sb_id for sb_id in tracked_ids if sb_id not in ready_ids]
     if stray_ids:
         _stop_sandbox_ids(client, stray_ids)
+
+    if errors and session_id:
+        swept, _, _ = _sweep_session_orphans(
+            client, session_id, keep_ids=preserved | ready_ids
+        )
+        if swept and fallback_notes is not None:
+            fallback_notes.append(
+                "Swept {} orphaned {} sandbox(es) after create error".format(
+                    len(swept), label
+                )
+            )
 
     if ready:
         if errors and fallback_notes is not None:
@@ -1272,9 +1338,16 @@ def _fork_snapshot_pool(
 
 
 def _create_ephemeral_pool(
-    client, swarm_id, definition, count, cancel_check, fallback_notes=None
+    client,
+    swarm_id,
+    definition,
+    count,
+    cancel_check,
+    fallback_notes=None,
+    keep_ids=None,
 ):
-    payload = _sandbox_create_payload(definition, durable=False)
+    session_id = swarm_session_id(swarm_id)
+    payload = _sandbox_create_payload(definition, durable=False, session_id=session_id)
 
     def _create_one(slot, track):
         resp = client.create_sandbox(
@@ -1300,6 +1373,8 @@ def _create_ephemeral_pool(
         cancel_check,
         fallback_notes=fallback_notes,
         label="ephemeral",
+        session_id=session_id,
+        keep_ids=keep_ids,
     )
 
 
@@ -1815,6 +1890,7 @@ def _run_build_swarm_body(store, client, swarm_id, poll_interval=DEFAULT_POLL_IN
             cloud_memory_per_worker=definition["memory"],
             sync_bytes=total_sync_bytes,
             sync_mode=",".join(sorted(sync_modes)) if sync_modes else "none",
+            session_id=swarm_session_id(swarm_id),
         )
         src = swarm.get("source") or {}
         if definition.get("track_source"):
@@ -1882,18 +1958,30 @@ def _run_build_swarm_body(store, client, swarm_id, poll_interval=DEFAULT_POLL_IN
     finally:
         if not definition.get("keep_sandboxes"):
             stop_errors = []
+            stopped_ids = set()
             for slot in provisioned:
                 sb_id = slot.get("sandbox_id")
                 if not sb_id:
                     continue
                 try:
                     client.stop_sandbox(sb_id)
+                    stopped_ids.add(sb_id)
                 except SandboxApiError as err:
                     stop_errors.append("{}: {}".format(sb_id, err.code))
-            if stop_errors:
+            if client.api_key:
+                swept_orphans, sweep_errors, _ = _sweep_session_orphans(
+                    client, swarm_session_id(swarm_id), keep_ids=stopped_ids
+                )
+            else:
+                swept_orphans, sweep_errors = [], []
+            stop_errors.extend(sweep_errors)
+            if stop_errors or swept_orphans:
                 row = store.get_swarm(swarm_id)
                 acc = dict(row.get("accounting") or {})
-                acc["cleanup_warnings"] = stop_errors[:8]
+                if swept_orphans:
+                    acc["orphaned_sandboxes_stopped"] = swept_orphans
+                if stop_errors:
+                    acc["cleanup_warnings"] = stop_errors[:8]
                 store.update_swarm(swarm_id, accounting=acc)
 
 
@@ -1979,47 +2067,85 @@ def _run_fix_swarm_body(store, client, swarm_id, poll_interval=DEFAULT_POLL_INTE
     store.update_swarm(swarm_id, state="preparing", started=time.time())
     try:
         # Prepare workspace for the Managed Cloud Swarm:
-        # If local edits exist or there's no remote repo URL, upload local tree to a base sandbox!
+        # If local edits exist or there's no remote repo URL, upload local tree to a durable base sandbox
+        # so StateSet Managed Swarms can snapshot /workspace via CSI (`fork_from_base: true`).
+        session_id = swarm_session_id(swarm_id)
+        fix_notes: List[str] = []
+        fix_image = definition.get("image")
+        if not fix_image:
+            try:
+                tpl = client.get_template(
+                    definition.get("template") or DEFAULT_TEMPLATE
+                )
+                tpl_img = (tpl.get("config") or {}).get("image")
+                if isinstance(tpl_img, str) and tpl_img.strip():
+                    fix_image = tpl_img.strip()
+            except SandboxApiError:
+                pass
+
         use_remote_repo = bool(repo_url and dirty is False)
         if not use_remote_repo:
-            sb_resp = client.create_sandbox(
-                _sandbox_create_payload(definition, durable=False),
-                idempotency_key="buildr-fixbase-" + swarm_id,
-            )
-            base_sandbox_id = sb_resp.get("sandbox_id") or sb_resp.get("id")
-            if not base_sandbox_id:
-                raise SandboxApiError(
-                    "Base sandbox create returned no sandbox_id",
-                    code="INVALID_RESPONSE",
+            try:
+                sb_resp = client.create_sandbox(
+                    _sandbox_create_payload(
+                        definition, durable=True, session_id=session_id
+                    ),
+                    idempotency_key="buildr-fixbase-" + swarm_id,
                 )
-            if str(sb_resp.get("status") or "").lower() != "running":
-                client.wait_for_sandbox(
+                base_sandbox_id = sb_resp.get("sandbox_id") or sb_resp.get("id")
+                if not base_sandbox_id:
+                    raise SandboxApiError(
+                        "Base sandbox create returned no sandbox_id",
+                        code="INVALID_RESPONSE",
+                    )
+                if str(sb_resp.get("status") or "").lower() != "running":
+                    client.wait_for_sandbox(
+                        base_sandbox_id,
+                        cancel_check=lambda: store.is_cancel_requested(swarm_id),
+                    )
+                _sync_workspace_into_sandbox(
+                    client, base_sandbox_id, definition["cwd"], sync_mode="archive"
+                )
+                # Initialize a clean local baseline git repo inside /workspace so Managed Swarm patch fan-in works!
+                init_git = "\n".join(
+                    [
+                        "set -euo pipefail",
+                        "cd /workspace",
+                        "if [ ! -d .git ]; then",
+                        "  git init -q",
+                        '  git config user.email "buildr-swarm@local"',
+                        '  git config user.name "Buildr Swarm"',
+                        "  git add -A",
+                        '  git commit -q -m "buildr baseline" --allow-empty',
+                        "fi",
+                    ]
+                )
+                client.execute(
                     base_sandbox_id,
-                    cancel_check=lambda: store.is_cancel_requested(swarm_id),
+                    encode_shell_script(init_git),
+                    working_dir="/workspace",
+                    timeout_ms=60000,
                 )
-            _sync_workspace_into_sandbox(
-                client, base_sandbox_id, definition["cwd"], sync_mode="archive"
-            )
-            # Initialize a clean local baseline git repo inside /workspace so Managed Swarm patch fan-in works!
-            init_git = "\n".join(
-                [
-                    "set -euo pipefail",
-                    "cd /workspace",
-                    "if [ ! -d .git ]; then",
-                    "  git init -q",
-                    '  git config user.email "buildr-swarm@local"',
-                    '  git config user.name "Buildr Swarm"',
-                    "  git add -A",
-                    '  git commit -q -m "buildr baseline" --allow-empty',
-                    "fi",
-                ]
-            )
-            client.execute(
-                base_sandbox_id,
-                encode_shell_script(init_git),
-                working_dir="/workspace",
-                timeout_ms=60000,
-            )
+            except SandboxApiError as base_err:
+                if base_sandbox_id:
+                    try:
+                        client.stop_sandbox(base_sandbox_id)
+                    except SandboxApiError:
+                        pass
+                    base_sandbox_id = None
+                if repo_url and base_err.code in (
+                    "FEATURE_DISABLED",
+                    "VALIDATION_ERROR",
+                    "INVALID_REQUEST",
+                ):
+                    fix_notes.append(
+                        "Durable base sandbox unavailable ({}); falling back to remote repo_url (uncommitted local edits not included)".format(
+                            base_err.code
+                        )
+                    )
+                    use_remote_repo = True
+                else:
+                    raise
 
         workers_payload = []
         for target in definition["targets"]:
@@ -2056,8 +2182,8 @@ def _run_fix_swarm_body(store, client, swarm_id, poll_interval=DEFAULT_POLL_INTE
             require_verification=definition["require_verification"],
             max_fix_attempts=definition["max_fix_attempts"],
         )
-        if definition.get("image"):
-            payload["image"] = definition["image"]
+        if fix_image:
+            payload["image"] = fix_image
         if base_sandbox_id:
             payload["base_sandbox_id"] = base_sandbox_id
             payload["fork_from_base"] = True
@@ -2077,10 +2203,22 @@ def _run_fix_swarm_body(store, client, swarm_id, poll_interval=DEFAULT_POLL_INTE
             )
         store.update_swarm(swarm_id, state="running", managed_swarm_id=managed_id)
 
-        # Poll managed swarm until terminal
+        # Poll managed swarm until terminal (bounded by explicit wait deadline)
+        wait_budget = max(
+            180.0,
+            float(definition["timeout_seconds"]) * max(1, len(definition["targets"]))
+            + 180.0,
+        )
+        deadline = time.monotonic() + wait_budget
+        cancel_sent = False
+        cancel_deadline = None
         consecutive_errors = 0
+        timed_out_waiting = False
+        remote: Dict[str, Any] = {}
         while True:
-            if store.is_cancel_requested(swarm_id):
+            if store.is_cancel_requested(swarm_id) and not cancel_sent:
+                cancel_sent = True
+                cancel_deadline = time.monotonic() + 30.0
                 try:
                     client.cancel_managed_swarm(managed_id, stop_sandboxes=True)
                 except SandboxApiError:
@@ -2089,7 +2227,11 @@ def _run_fix_swarm_body(store, client, swarm_id, poll_interval=DEFAULT_POLL_INTE
                 remote = client.get_managed_swarm(managed_id)
                 consecutive_errors = 0
             except SandboxApiError as err:
-                if err.status in (429, 502, 503, 504) and consecutive_errors < 8:
+                if (
+                    err.status in (429, 502, 503, 504)
+                    and consecutive_errors < 8
+                    and time.monotonic() < deadline
+                ):
                     consecutive_errors += 1
                     backoff = (
                         err.retry_after
@@ -2100,39 +2242,75 @@ def _run_fix_swarm_body(store, client, swarm_id, poll_interval=DEFAULT_POLL_INTE
                             * (2 ** min(consecutive_errors, 4)),
                         )
                     )
-                    time.sleep(min(30.0, max(0.02, backoff)))
+                    time.sleep(
+                        min(
+                            30.0,
+                            max(0.02, backoff),
+                            max(0.02, deadline - time.monotonic()),
+                        )
+                    )
                     continue
                 raise
             _sync_managed_workers(store, client, swarm_id, managed_id, remote)
             rstatus = str(remote.get("status") or "").lower()
             if rstatus in _MANAGED_TERMINAL:
                 break
-            time.sleep(poll_interval)
+            if cancel_deadline is not None and time.monotonic() >= cancel_deadline:
+                timed_out_waiting = True
+                break
+            if time.monotonic() >= deadline:
+                timed_out_waiting = True
+                break
+            time.sleep(min(poll_interval, max(0.02, deadline - time.monotonic())))
 
         # Collect patches & final worker logs
         patches = []
-        try:
-            patches_resp = client.get_managed_swarm_patches(managed_id)
-            patches = _save_managed_patches(store, swarm_id, patches_resp)
-        except SandboxApiError:
-            pass
+        if not timed_out_waiting:
+            try:
+                patches_resp = client.get_managed_swarm_patches(managed_id)
+                patches = _save_managed_patches(store, swarm_id, patches_resp)
+            except SandboxApiError:
+                pass
 
-        rstatus = str(remote.get("status") or "").lower()
-        final_state = (
-            "succeeded"
-            if rstatus == "completed"
-            else ("cancelled" if rstatus == "cancelled" else "failed")
-        )
-        reason = (
-            ""
-            if final_state == "succeeded"
-            else "Managed fix swarm ended with status: " + rstatus
-        )
+        rstatus = str(remote.get("status") or "unknown").lower()
+        if timed_out_waiting:
+            final_state = "uncertain"
+            reason = (
+                "Controller wait deadline exceeded while remote Managed Swarm {} remained {} "
+                "(inspect with `buildr swarm reconcile {}` or cancel explicitly)"
+            ).format(managed_id, rstatus, swarm_id)
+        else:
+            final_state = (
+                "succeeded"
+                if rstatus == "completed"
+                else ("cancelled" if rstatus == "cancelled" else "failed")
+            )
+            remote_err = str(remote.get("error") or "").strip()
+            if final_state == "succeeded":
+                reason = ""
+            elif remote_err:
+                reason = "Managed fix swarm {}: {}".format(rstatus, remote_err[:500])
+            else:
+                reason = "Managed fix swarm ended with status: " + rstatus
+        row = store.get_swarm(swarm_id)
+        acc = dict(row.get("accounting") or {})
+        acc["session_id"] = session_id
+        if fix_image:
+            acc["cloud_image"] = fix_image
+        if isinstance(remote.get("budget"), dict):
+            acc["budget"] = remote["budget"]
+        if isinstance(remote.get("patches_summary"), dict):
+            acc["patches_summary"] = remote["patches_summary"]
+        if remote.get("synthesis_summary"):
+            acc["synthesis_summary"] = str(remote["synthesis_summary"])[:1000]
+        if fix_notes:
+            acc["notes"] = fix_notes
         store.update_swarm(
             swarm_id,
             state=final_state,
             finished=time.time(),
             reason=reason,
+            accounting=acc,
             patches=patches,
         )
     except SandboxApiError as err:
@@ -2158,6 +2336,8 @@ def _run_fix_swarm_body(store, client, swarm_id, poll_interval=DEFAULT_POLL_INTE
                 client.stop_sandbox(base_sandbox_id)
             except SandboxApiError:
                 pass
+        elif client.api_key:
+            _sweep_session_orphans(client, swarm_session_id(swarm_id))
 
 
 def _sync_managed_workers(store, client, swarm_id, managed_id, remote_swarm):
@@ -2189,6 +2369,8 @@ def _sync_managed_workers(store, client, swarm_id, managed_id, remote_swarm):
         updates: Dict[str, Any] = dict(state=mapped)
         if wdata.get("sandbox_id"):
             updates["sandbox_id"] = str(wdata["sandbox_id"])
+        if wdata.get("exit_code") is not None:
+            updates["exit_code"] = wdata["exit_code"]
         if wdata.get("error"):
             updates["reason"] = str(wdata["error"])[:500]
         if mapped in WORKER_TERMINAL:
@@ -2336,25 +2518,67 @@ def wait_swarms(store, swarm_ids, timeout=5.0, poll_interval=0.2):
 def cancel_swarm(store, swarm_id, client=None):
     """Request cancellation; if controller died, explicitly stop remote workers/sandboxes."""
     swarm = store.get_swarm(swarm_id)
-    if swarm["complete"]:
+    recorded_orphans = list(
+        (swarm.get("accounting") or {}).get("orphaned_sandboxes") or []
+    )
+    if swarm["complete"] and not recorded_orphans:
         return swarm
+
+    definition = swarm["definition"]
+    session_id = swarm_session_id(swarm_id)
+
+    def _get_client():
+        if client is not None:
+            return client
+        cfg = resolve_config(base_url=definition.get("base_url"))
+        if cfg["api_key"]:
+            return SandboxClient(base_url=definition.get("base_url"))
+        return None
+
+    # Allow explicit cleanup of reconciled live orphans even after a swarm reached terminal state
+    if swarm["complete"] and recorded_orphans:
+        if swarm["controller_alive"]:
+            return swarm
+        sandbox_client = _get_client()
+        if sandbox_client is None:
+            return swarm
+        stopped_ids: List[str] = []
+        remaining: List[str] = []
+        for sb_id in recorded_orphans:
+            try:
+                sandbox_client.stop_sandbox(sb_id)
+                stopped_ids.append(sb_id)
+            except SandboxApiError as err:
+                if err.status != 404:
+                    remaining.append(sb_id)
+        swept, sweep_errs, _ = _sweep_session_orphans(
+            sandbox_client, session_id, keep_ids=set(stopped_ids) | set(remaining)
+        )
+        stopped_ids.extend(swept)
+        acc = dict(swarm.get("accounting") or {})
+        acc["orphaned_sandboxes"] = remaining
+        if stopped_ids:
+            prev_stopped = list(acc.get("orphaned_sandboxes_stopped") or [])
+            acc["orphaned_sandboxes_stopped"] = sorted(set(prev_stopped + stopped_ids))
+        if sweep_errs:
+            acc["cleanup_warnings"] = (
+                list(acc.get("cleanup_warnings") or []) + sweep_errs[:8]
+            )
+        store.update_swarm(swarm_id, accounting=acc)
+        return store.get_swarm(swarm_id)
+
     store.request_cancel(swarm_id)
     swarm = store.get_swarm(swarm_id)
     if swarm["controller_alive"]:
         return swarm
 
     # Controller is not running; attempt explicit remote cleanup without auto-retry
-    definition = swarm["definition"]
-    sandbox_client = client
-    if sandbox_client is None:
-        cfg = resolve_config(base_url=definition.get("base_url"))
-        if cfg["api_key"]:
-            sandbox_client = SandboxClient(base_url=definition.get("base_url"))
-
+    sandbox_client = _get_client()
     if sandbox_client is None:
         return store.get_swarm(swarm_id)
 
     uncertain = False
+    stopped_sandboxes = set()
     if swarm["mode"] == "fix" and swarm.get("managed_swarm_id"):
         try:
             sandbox_client.cancel_managed_swarm(
@@ -2364,7 +2588,6 @@ def cancel_swarm(store, swarm_id, client=None):
             if err.outcome_unknown:
                 uncertain = True
     else:
-        stopped_sandboxes = set()
         for w in swarm["workers"]:
             if w["state"] in WORKER_TERMINAL:
                 continue
@@ -2399,10 +2622,26 @@ def cancel_swarm(store, swarm_id, client=None):
                 reason="Cancelled directly after controller exit",
             )
 
+    swept_orphans, sweep_errs, sweep_uncertain = _sweep_session_orphans(
+        sandbox_client, session_id, keep_ids=stopped_sandboxes
+    )
+    if sweep_uncertain:
+        uncertain = True
+    acc = dict(swarm.get("accounting") or {})
+    acc["orphaned_sandboxes"] = []
+    if swept_orphans:
+        prev_stopped = list(acc.get("orphaned_sandboxes_stopped") or [])
+        acc["orphaned_sandboxes_stopped"] = sorted(set(prev_stopped + swept_orphans))
+    if sweep_errs:
+        acc["cleanup_warnings"] = (
+            list(acc.get("cleanup_warnings") or []) + sweep_errs[:8]
+        )
+
     store.update_swarm(
         swarm_id,
         state="uncertain" if uncertain else "cancelled",
         finished=time.time(),
+        accounting=acc,
         reason="Cancellation had uncertain remote cleanup; reconcile before assuming stopped"
         if uncertain
         else "Cancelled",
@@ -2436,12 +2675,19 @@ def reconcile_swarm(store, swarm_id, client=None):
                 if rstatus == "completed"
                 else ("cancelled" if rstatus == "cancelled" else "failed")
             )
+            remote_err = str(remote.get("error") or "").strip()
+            if final_state == "succeeded":
+                reason = ""
+            elif remote_err:
+                reason = "Reconciled ({}): {}".format(rstatus, remote_err[:500])
+            else:
+                reason = "Reconciled: " + rstatus
             store.update_swarm(
                 swarm_id,
                 state=final_state,
                 finished=time.time(),
                 patches=patches,
-                reason="" if final_state == "succeeded" else "Reconciled: " + rstatus,
+                reason=reason,
             )
         return store.get_swarm(swarm_id)
 
@@ -2507,6 +2753,30 @@ def reconcile_swarm(store, swarm_id, client=None):
 
     refreshed = store.get_swarm(swarm_id)
     w_states = [w["state"] for w in refreshed["workers"]]
+    running_sb_ids = {
+        w["sandbox_id"]
+        for w in refreshed["workers"]
+        if w.get("sandbox_id") and w["state"] not in WORKER_TERMINAL
+    }
+    orphan_ids: List[str] = []
+    orphan_checked = False
+    try:
+        active_session = sandbox_client.list_sandboxes_by_session(
+            swarm_session_id(swarm_id), active_only=True
+        )
+        orphan_checked = True
+        for entry in active_session:
+            sb_id = entry.get("sandbox_id") or entry.get("id")
+            if sb_id and sb_id not in running_sb_ids:
+                orphan_ids.append(sb_id)
+        orphan_ids = sorted(set(orphan_ids))
+    except SandboxApiError:
+        pass
+
+    acc = dict(refreshed.get("accounting") or {})
+    if orphan_checked:
+        acc["orphaned_sandboxes"] = orphan_ids
+
     if all(s in WORKER_TERMINAL for s in w_states):
         if any(s == "uncertain" for s in w_states):
             final = "uncertain"
@@ -2518,12 +2788,21 @@ def reconcile_swarm(store, swarm_id, client=None):
             final = "cancelled"
         else:
             final = "failed"
+        reason = "" if final == "succeeded" else "Reconciled swarm status: " + final
+        if orphan_ids:
+            note = "Active orphaned cloud sandboxes detected: {} (run `buildr swarm cancel {}` to stop them)".format(
+                ", ".join(orphan_ids[:6]), swarm_id
+            )
+            reason = (reason + "; " + note) if reason else note
         store.update_swarm(
             swarm_id,
             state=final,
             finished=time.time(),
-            reason="" if final == "succeeded" else "Reconciled swarm status: " + final,
+            accounting=acc if orphan_checked else None,
+            reason=reason,
         )
+    elif orphan_checked:
+        store.update_swarm(swarm_id, accounting=acc)
     return store.get_swarm(swarm_id)
 
 

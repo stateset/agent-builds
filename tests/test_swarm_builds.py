@@ -496,16 +496,55 @@ class CloudRustSwarmTests(unittest.TestCase):
                 self.assertEqual(
                     broken_file.read_text(encoding="utf-8"), "// COMPILE_ERROR\n"
                 )
-                # Managed swarm received verify_command + package-registries egress + budget
+                # Managed swarm received verify_command + package-registries egress + budget + resolved rust image + durable base sandbox
                 managed = list(srv.state.managed_swarms.values())[0]
                 self.assertEqual(
                     managed["request"]["egress_profile"], "package-registries"
                 )
                 self.assertEqual(managed["request"]["budget"]["max_usd"], 3.5)
+                self.assertEqual(
+                    managed["request"]["image"], "stateset/sandbox-rust:latest"
+                )
                 self.assertTrue(managed["request"]["collect_git_patches"])
                 self.assertIn(
                     "cargo check", managed["request"]["workers"][0]["verify_command"]
                 )
+                base_sb = srv.state.sandboxes[managed["request"]["base_sandbox_id"]]
+                self.assertTrue(base_sb["durable"])
+                self.assertEqual(
+                    base_sb["session_id"], swarm_builds.swarm_session_id(fix_id)
+                )
+                self.assertTrue(base_sb["stopped"])
+                self.assertEqual(fix["accounting"]["budget"]["spent_usd"], 0.05)
+
+                # Remote Managed Swarm error string is surfaced cleanly in fix["reason"]
+                orig_get = client.get_managed_swarm
+
+                def failing_get(mid):
+                    data = orig_get(mid)
+                    data["status"] = "failed"
+                    data["error"] = "Provider quota exceeded on worker fix-rust"
+                    return data
+
+                client.get_managed_swarm = failing_get
+                err_fix_id = swarm_builds.create_fix_swarm(
+                    store,
+                    dict(
+                        cwd=str(self.repo),
+                        task="Fix compile error",
+                        verify_command="cargo check",
+                        budget_usd=1.0,
+                    ),
+                )
+                swarm_builds.control(
+                    err_fix_id,
+                    client=client,
+                    poll_interval=0.02,
+                    state_root=self.state_dir,
+                )
+                err_fix = store.get_swarm(err_fix_id)
+                self.assertEqual(err_fix["state"], "failed")
+                self.assertIn("Provider quota exceeded", err_fix["reason"])
             finally:
                 store.close()
 
@@ -838,6 +877,155 @@ class CloudRustSwarmTests(unittest.TestCase):
         nightly_env = swarm_builds._effective_worker_env(definition, slot)
         self.assertEqual(nightly_env.get("RUSTUP_HOME"), "/workspace/.rustup")
         self.assertNotIn("RUSTUP_TOOLCHAIN", nightly_env)
+
+    def test_create_timeout_orphan_sandbox_is_swept_by_deterministic_session_id(self):
+        from agent_builds.sandbox_client import SandboxApiError
+
+        with MockSandboxServer(enable_snapshots=False, enable_repo_caches=False) as srv:
+            client = SandboxClient(base_url=srv.url, api_key="sk-mock-stateset")
+            orig_create = client.create_sandbox
+            call_lock = threading.Lock()
+            calls = [0]
+            orphan_ids = []
+
+            def timeout_after_server_create(options=None, idempotency_key=None):
+                with call_lock:
+                    calls[0] += 1
+                    n = calls[0]
+                created = orig_create(options=options, idempotency_key=idempotency_key)
+                if n == 2:
+                    # Simulate client HTTP socket timeout AFTER server created the pod!
+                    orphan_ids.append(created["sandbox_id"])
+                    raise SandboxApiError(
+                        "Transport error calling POST /sandbox/create: timed out",
+                        code="NETWORK_ERROR",
+                        outcome_unknown=True,
+                    )
+                return created
+
+            client.create_sandbox = timeout_after_server_create
+            store = SwarmStore(self.state_dir)
+            try:
+                swarm_id = swarm_builds.create_build_swarm(
+                    store,
+                    dict(
+                        cwd=str(self.repo),
+                        action="test",
+                        max_workers=2,
+                        cache_mode="none",
+                    ),
+                )
+                swarm_builds.control(
+                    swarm_id,
+                    client=client,
+                    poll_interval=0.02,
+                    state_root=self.state_dir,
+                )
+                res = store.get_swarm(swarm_id)
+                self.assertEqual(res["state"], "succeeded")
+                self.assertEqual(len(orphan_ids), 1)
+                self.assertEqual(
+                    res["accounting"].get("session_id"),
+                    swarm_builds.swarm_session_id(swarm_id),
+                )
+                # Every single sandbox (including the unreturned timeout orphan) was stopped!
+                self.assertEqual(len(srv.state.sandboxes), 2)
+                self.assertTrue(srv.state.sandboxes[orphan_ids[0]]["stopped"])
+                self.assertTrue(
+                    all(sb["stopped"] for sb in srv.state.sandboxes.values())
+                )
+                self.assertTrue(
+                    any(
+                        "Swept 1 orphaned" in note
+                        for note in res["cache_info"].get("fallback_notes", [])
+                    )
+                )
+            finally:
+                store.close()
+
+    def test_reconcile_surfaces_live_session_orphans_and_cancel_stops_them(self):
+        with MockSandboxServer(enable_snapshots=False, enable_repo_caches=False) as srv:
+            client = SandboxClient(base_url=srv.url, api_key="sk-mock-stateset")
+            store = SwarmStore(self.state_dir)
+            try:
+                swarm_id = swarm_builds.create_build_swarm(
+                    store,
+                    dict(
+                        cwd=str(self.repo),
+                        action="check",
+                        packages=["core"],
+                        cache_mode="none",
+                    ),
+                )
+                # Simulate a cloud pod started with this swarm's session_id before controller crashed
+                orphan = client.create_sandbox(
+                    dict(session_id=swarm_builds.swarm_session_id(swarm_id))
+                )["sandbox_id"]
+                store.update_swarm(swarm_id, state="preparing", owner_pid=999999)
+
+                # 1. Reconcile inspects read-only, marks uncertain, reports orphan without silently killing it
+                rec = swarm_builds.reconcile_swarm(store, swarm_id, client=client)
+                self.assertEqual(rec["state"], "uncertain")
+                self.assertEqual(rec["accounting"].get("orphaned_sandboxes"), [orphan])
+                self.assertIn(orphan, rec["reason"])
+                self.assertFalse(srv.state.sandboxes[orphan]["stopped"])
+
+                # 2. Explicit cancel cleans up reconciled live orphans even after terminal uncertain state
+                cleaned = swarm_builds.cancel_swarm(store, swarm_id, client=client)
+                self.assertEqual(cleaned["state"], "uncertain")
+                self.assertEqual(cleaned["accounting"].get("orphaned_sandboxes"), [])
+                self.assertEqual(
+                    cleaned["accounting"].get("orphaned_sandboxes_stopped"), [orphan]
+                )
+                self.assertTrue(srv.state.sandboxes[orphan]["stopped"])
+            finally:
+                store.close()
+
+    def test_mode2_fix_poll_deadline_marks_uncertain_without_hanging(self):
+        from unittest import mock
+
+        with MockSandboxServer(enable_snapshots=False, enable_repo_caches=False) as srv:
+            client = SandboxClient(base_url=srv.url, api_key="sk-mock-stateset")
+            orig_get = client.get_managed_swarm
+
+            def always_running(mid):
+                data = orig_get(mid)
+                data["status"] = "running"
+                return data
+
+            client.get_managed_swarm = always_running
+            store = SwarmStore(self.state_dir)
+            try:
+                fix_id = swarm_builds.create_fix_swarm(
+                    store,
+                    dict(
+                        cwd=str(self.repo),
+                        task="Fix compile error",
+                        verify_command="cargo check",
+                        budget_usd=1.0,
+                        timeout_seconds=60,
+                    ),
+                )
+                ticks = iter([0.0, 1000.0, 1000.0, 1000.0])
+                with mock.patch.object(
+                    swarm_builds.time,
+                    "monotonic",
+                    side_effect=lambda: next(ticks, 1000.0),
+                ):
+                    swarm_builds.control(
+                        fix_id,
+                        client=client,
+                        poll_interval=0.01,
+                        state_root=self.state_dir,
+                    )
+                res = store.get_swarm(fix_id)
+                self.assertEqual(res["state"], "uncertain")
+                self.assertIn("Controller wait deadline exceeded", res["reason"])
+                self.assertTrue(
+                    all(sb["stopped"] for sb in srv.state.sandboxes.values())
+                )
+            finally:
+                store.close()
 
 
 if __name__ == "__main__":

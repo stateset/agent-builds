@@ -527,6 +527,45 @@ class SandboxClient:
             "GET", "/sandbox/" + urllib.parse.quote(str(sandbox_id), safe="")
         )
 
+    def list_sandboxes(self, limit=100, offset=0, state=None):
+        query: Dict[str, Any] = dict(
+            limit=max(1, min(100, int(limit))),
+            offset=max(0, int(offset)),
+        )
+        if state:
+            if isinstance(state, (list, tuple, set)):
+                query["state"] = ",".join(str(s) for s in state if s)
+            else:
+                query["state"] = str(state)
+        return self.request_json("GET", "/sandboxes", query=query)
+
+    def list_sandboxes_by_session(self, session_id, active_only=True, max_pages=5):
+        target = str(session_id or "").strip()
+        if not target:
+            return []
+        matches = []
+        limit = 100
+        for page in range(max(1, int(max_pages))):
+            resp = self.list_sandboxes(limit=limit, offset=page * limit)
+            entries = resp.get("sandboxes") or []
+            if not isinstance(entries, list):
+                break
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                if str(entry.get("session_id") or "") != target:
+                    continue
+                status = str(entry.get("status") or "").lower()
+                if active_only and status in VALID_SANDBOX_TERMINAL:
+                    continue
+                matches.append(entry)
+            pagination = resp.get("pagination")
+            if isinstance(pagination, dict) and not pagination.get("has_more"):
+                break
+            if len(entries) < limit:
+                break
+        return matches
+
     def wait_for_sandbox(
         self,
         sandbox_id,
