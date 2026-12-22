@@ -177,6 +177,15 @@ Three cache tiers are supported via `--cache` / `cache_mode`:
    `sandbox-rust` pods if durable snapshots are disabled on the deployment.
 4. **`none`** — Always creates fresh ephemeral `sandbox-rust` pods.
 
+### Excluding non-Rust monorepo paths with `.buildrignore`
+
+Archive and incremental git-delta sync always exclude `target/`, `.git/`,
+`node_modules/`, `.venv/`, and `.gitignore` matches. In polyglot monorepos,
+place a `.buildrignore` file in the Cargo workspace root (`--cwd`) using
+`.gitignore`-style patterns (including directory rules like `docs/`, globs like
+`bindings/*` or `*.wasm`, and `!` negation) to skip large non-Rust trees from
+cloud uploads without modifying `.gitignore`.
+
 ## Safety, state isolation, and compatibility
 
 - **Zero local CPU/RAM reservations**: cloud swarms do not reserve local Buildr
@@ -191,7 +200,10 @@ Three cache tiers are supported via `--cache` / `cache_mode`:
 - **Never auto-retry unknown outcomes**: mutations carry `Idempotency-Key`
   headers and MCP calls bind durable `request_key` entries. Ambiguous transport
   or 5xx errors stay `uncertain` until explicitly inspected with
-  `buildr swarm reconcile`.
+  `buildr swarm reconcile`. Every cloud sandbox created for a swarm is also
+  tagged with a deterministic UUIDv5 `session_id` so create-timeout orphans are
+  swept automatically on cleanup, surfaced by `buildr swarm reconcile`, and
+  explicitly stoppable via `buildr swarm cancel`.
 - **No production k3s routing**: cloud builds talk explicitly to the configured
   StateSet Sandbox HTTPS API (`STATESET_BASE_URL`, default
   `https://api.sandbox.stateset.app`). Plaintext `http://` is permitted only

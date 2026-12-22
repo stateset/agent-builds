@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.27.1 — 2026-12-22
+
+- Support `.buildrignore` in the Rust workspace root across clean archives,
+  incremental git-delta sync, and non-git workspaces (directory rules, globs,
+  `**/`, and `!` negation) so polyglot monorepos skip large non-Rust directories
+  without modifying `.gitignore`.
+
+- Tag every cloud sandbox created by a swarm with a deterministic UUIDv5
+  `session_id` and add `list_sandboxes` / `list_sandboxes_by_session` support so
+  create-timeout orphan pods are swept automatically during provisioning and
+  cleanup, surfaced read-only in `buildr swarm reconcile`, and explicitly
+  stoppable via `buildr swarm cancel` (including after terminal `uncertain`
+  states).
+
+- Harden Mode 2 agentic fix swarms (`buildr swarm fix` / `buildr_swarm_fix`)
+  based on live StateSet Sandbox runs: provision durable persistent base
+  sandboxes for CSI `fork_from_base` snapshots (with clean fallback to
+  `repo_url` when durable workspaces are disabled), auto-resolve the `rust`
+  template's `sandbox-rust` image when `--image` is omitted, bound remote
+  Managed Swarm polling with an explicit deadline that transitions to
+  `uncertain` rather than hanging indefinitely, send `cancel_managed_swarm`
+  once with a bounded grace window, and surface remote Managed Swarm `error`,
+  `budget`, and `patches_summary` details in `reason` and `accounting`.
+
 ## 0.27.0 — 2026-12-21
 
 - Add Cloud Rust Build Swarms (`buildr swarm ...` and 10 `buildr_swarm_*` MCP

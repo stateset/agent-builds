@@ -19,6 +19,8 @@ from typing import Any, Dict, List, Optional
 
 DEFAULT_MAX_ARCHIVE_BYTES = 100 * 1024 * 1024  # 100 MiB raw
 DEFAULT_MAX_DELTA_BYTES = 50 * 1024 * 1024  # 50 MiB raw
+MAX_BUILDRIGNORE_BYTES = 64 * 1024
+BUILDRIGNORE_FILENAME = ".buildrignore"
 SKIP_DIRS = frozenset(
     (".git", "target", "node_modules", ".venv", "venv", "__pycache__", ".buildr-sync")
 )
@@ -995,6 +997,142 @@ def _is_skipped_rel(rel_posix):
     return any(part in SKIP_DIRS for part in parts)
 
 
+def _glob_to_regex(pattern):
+    """Compile a gitignore-style glob pattern (supporting ``**``, ``*``, ``?``, ``[...]``) to regex."""
+    out = ["^"]
+    i = 0
+    n = len(pattern)
+    while i < n:
+        ch = pattern[i]
+        if ch == "*":
+            if i + 1 < n and pattern[i + 1] == "*":
+                if i + 2 < n and pattern[i + 2] == "/":
+                    out.append("(?:.*/)?")
+                    i += 3
+                else:
+                    out.append(".*")
+                    i += 2
+            else:
+                out.append("[^/]*")
+                i += 1
+        elif ch == "?":
+            out.append("[^/]")
+            i += 1
+        elif ch == "[":
+            j = i + 1
+            if j < n and pattern[j] in ("!", "^"):
+                j += 1
+            if j < n and pattern[j] == "]":
+                j += 1
+            while j < n and pattern[j] != "]":
+                j += 1
+            if j >= n:
+                out.append(re.escape(ch))
+                i += 1
+            else:
+                inner = pattern[i + 1 : j]
+                if inner.startswith("!"):
+                    inner = "^" + inner[1:]
+                out.append("[" + inner + "]")
+                i = j + 1
+        else:
+            out.append(re.escape(ch))
+            i += 1
+    out.append("$")
+    return re.compile("".join(out))
+
+
+def load_buildrignore(root):
+    """Parse optional ``<root>/.buildrignore`` into ordered ignore/negation rules."""
+    ignore_file = Path(root) / BUILDRIGNORE_FILENAME
+    if not ignore_file.is_file():
+        return []
+    try:
+        if ignore_file.stat().st_size > MAX_BUILDRIGNORE_BYTES:
+            return []
+        text = ignore_file.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+
+    rules = []
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        negated = False
+        if line.startswith("!"):
+            negated = True
+            line = line[1:].strip()
+        elif line.startswith("\\#") or line.startswith("\\!"):
+            line = line[1:]
+        if not line:
+            continue
+        dir_only = line.endswith("/")
+        while line.endswith("/"):
+            line = line[:-1]
+        anchored = line.startswith("/")
+        while line.startswith("/"):
+            line = line[1:]
+        if line.startswith("./"):
+            line = line[2:]
+        if not line:
+            continue
+        has_slash = "/" in line
+        rules.append(
+            (
+                negated,
+                dir_only,
+                anchored or has_slash,
+                line,
+                _glob_to_regex(line),
+            )
+        )
+    return rules
+
+
+def _rule_matches_path(rel_posix, rule, is_dir=False):
+    _, dir_only, path_scoped, _, regex = rule
+    parts = rel_posix.split("/")
+    if is_dir:
+        if path_scoped:
+            for idx in range(1, len(parts) + 1):
+                if regex.match("/".join(parts[:idx])):
+                    return True
+            return False
+        return any(regex.match(part) for part in parts)
+
+    dir_parts = parts[:-1]
+    if dir_only:
+        if path_scoped:
+            for idx in range(1, len(parts)):
+                if regex.match("/".join(parts[:idx])):
+                    return True
+            return False
+        return any(regex.match(part) for part in dir_parts)
+
+    if path_scoped:
+        if regex.match(rel_posix):
+            return True
+        for idx in range(1, len(parts)):
+            if regex.match("/".join(parts[:idx])):
+                return True
+        return False
+
+    if regex.match(parts[-1]):
+        return True
+    return any(regex.match(part) for part in dir_parts)
+
+
+def _is_buildrignored(rel_posix, rules, is_dir=False):
+    if not rules:
+        return False
+    ignored = False
+    for rule in rules:
+        if _rule_matches_path(rel_posix, rule, is_dir=is_dir):
+            ignored = not rule[0]
+    return ignored
+
+
 def _safe_member_path(root, rel_posix):
     if not rel_posix or rel_posix.startswith("/") or ".." in Path(rel_posix).parts:
         return None
@@ -1014,8 +1152,9 @@ def _safe_member_path(root, rel_posix):
 
 
 def collect_workspace_files(cwd):
-    """Collect clean source files (tracked + untracked non-ignored), excluding target/ and .git/."""
+    """Collect clean source files (tracked + untracked non-ignored), excluding target/, .git/, and .buildrignore matches."""
     root = Path(cwd).expanduser().resolve()
+    ignore_rules = load_buildrignore(root)
     ginfo = git_info(root)
     paths = []
     if ginfo["is_git"]:
@@ -1027,17 +1166,34 @@ def collect_workspace_files(cwd):
                 if not item:
                     continue
                 rel = item.decode("utf-8", errors="surrogateescape")
+                if _is_buildrignored(rel, ignore_rules):
+                    continue
                 if _safe_member_path(root, rel) is not None:
                     paths.append(rel)
             return sorted(set(paths))
+    has_negations = any(rule[0] for rule in ignore_rules)
     for dirpath, dirnames, filenames in os.walk(str(root)):
-        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
         base = Path(dirpath)
+        kept_dirs = []
+        for d in sorted(dirnames):
+            if d in SKIP_DIRS:
+                continue
+            if ignore_rules and not has_negations:
+                try:
+                    drel = (base / d).relative_to(root).as_posix()
+                except ValueError:
+                    continue
+                if _is_buildrignored(drel, ignore_rules, is_dir=True):
+                    continue
+            kept_dirs.append(d)
+        dirnames[:] = kept_dirs
         for fname in sorted(filenames):
             full = base / fname
             try:
                 rel = full.relative_to(root).as_posix()
             except ValueError:
+                continue
+            if _is_buildrignored(rel, ignore_rules):
                 continue
             if _safe_member_path(root, rel) is not None:
                 paths.append(rel)
@@ -1068,7 +1224,7 @@ def _tar_gz_files(root, rel_paths, max_bytes):
             raw_bytes += st.st_size
             if raw_bytes > max_bytes:
                 raise ValueError(
-                    "Workspace source exceeds sync limit ({:.1f} MiB > {:.1f} MiB); add large generated directories to .gitignore".format(
+                    "Workspace source exceeds sync limit ({:.1f} MiB > {:.1f} MiB); add large generated or non-Rust directories to .gitignore or .buildrignore".format(
                         raw_bytes / (1024.0 * 1024.0), max_bytes / (1024.0 * 1024.0)
                     )
                 )
@@ -1141,12 +1297,16 @@ def pack_git_delta(cwd, base_commit, max_bytes=DEFAULT_MAX_DELTA_BYTES):
             can_delta=False, reason="Could not compute git delta from " + commit[:12]
         )
 
+    ignore_rules = load_buildrignore(root)
+
     changed = []
     for blob in (changed_raw, untracked_raw):
         for item in blob.split(b"\0"):
             if not item:
                 continue
             rel = item.decode("utf-8", errors="surrogateescape")
+            if _is_buildrignored(rel, ignore_rules):
+                continue
             if _safe_member_path(root, rel) is not None:
                 changed.append(rel)
 
@@ -1160,6 +1320,7 @@ def pack_git_delta(cwd, base_commit, max_bytes=DEFAULT_MAX_DELTA_BYTES):
             and not rel.startswith("/")
             and ".." not in Path(rel).parts
             and not _is_skipped_rel(rel)
+            and not _is_buildrignored(rel, ignore_rules)
         ):
             deleted.append(rel)
 

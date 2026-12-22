@@ -57,9 +57,11 @@ class MockSandboxState:
     def create_sandbox(self, body):
         sb_id = str(uuid.uuid4())
         ws = self._new_workspace(sb_id)
+        session_id = str(body.get("session_id") or uuid.uuid4())
         entry = dict(
             sandbox_id=sb_id,
             id=sb_id,
+            session_id=session_id,
             status="running",
             durable=bool(body.get("durable", False)),
             template=body.get("template"),
@@ -71,7 +73,12 @@ class MockSandboxState:
         )
         with self.lock:
             self.sandboxes[sb_id] = entry
-        return dict(sandbox_id=sb_id, status="running", durable=entry["durable"])
+        return dict(
+            sandbox_id=sb_id,
+            session_id=session_id,
+            status="running",
+            durable=entry["durable"],
+        )
 
     def create_snapshot(self, sb_id, body):
         if not self.enable_snapshots:
@@ -373,7 +380,53 @@ def _make_handler(state):
             if path == "/api/v1/templates/rust":
                 return self._send_json(
                     200,
-                    dict(id="rust", name="Rust", config=dict(cpus="2", memory="4Gi")),
+                    dict(
+                        id="rust",
+                        name="Rust",
+                        config=dict(
+                            image="stateset/sandbox-rust:latest",
+                            cpus="2",
+                            memory="4Gi",
+                        ),
+                    ),
+                )
+
+            if path == "/api/v1/sandboxes":
+                limit = max(1, min(100, int((qs.get("limit") or ["20"])[0])))
+                offset = max(0, int((qs.get("offset") or ["0"])[0]))
+                state_filter = None
+                if qs.get("state"):
+                    state_filter = {
+                        s.strip().lower()
+                        for s in qs["state"][0].split(",")
+                        if s.strip()
+                    }
+                with state.lock:
+                    rows = []
+                    for sb_id, sb in state.sandboxes.items():
+                        cur_status = "stopped" if sb["stopped"] else sb["status"]
+                        if state_filter and cur_status.lower() not in state_filter:
+                            continue
+                        rows.append(
+                            dict(
+                                sandbox_id=sb_id,
+                                session_id=sb.get("session_id", ""),
+                                status=cur_status,
+                                durable=bool(sb.get("durable", False)),
+                            )
+                        )
+                page_rows = rows[offset : offset + limit]
+                return self._send_json(
+                    200,
+                    dict(
+                        sandboxes=page_rows,
+                        pagination=dict(
+                            limit=limit,
+                            offset=offset,
+                            total=len(rows),
+                            has_more=(offset + len(page_rows)) < len(rows),
+                        ),
+                    ),
                 )
 
             parts = [p for p in path.split("/") if p]
@@ -389,6 +442,7 @@ def _make_handler(state):
                         200,
                         dict(
                             sandbox_id=sb_id,
+                            session_id=sb.get("session_id", ""),
                             status="stopped" if sb["stopped"] else sb["status"],
                         ),
                     )
@@ -509,7 +563,23 @@ def _make_handler(state):
                     )
                 if len(parts) == 4:
                     return self._send_json(
-                        200, dict(id=sw_id, status=sw["status"], workers=sw["workers"])
+                        200,
+                        dict(
+                            id=sw_id,
+                            status=sw["status"],
+                            workers=sw["workers"],
+                            error=sw.get("error"),
+                            budget=sw.get(
+                                "budget",
+                                dict(
+                                    max_usd=(sw.get("request") or {})
+                                    .get("budget", {})
+                                    .get("max_usd", 5.0),
+                                    spent_usd=0.05,
+                                    spent_tokens=1200,
+                                ),
+                            ),
+                        ),
                     )
                 if len(parts) == 5 and parts[4] == "patches":
                     return self._send_json(

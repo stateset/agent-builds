@@ -19,6 +19,7 @@ from agent_builds.sandbox_client import (
     resolve_config,
     validate_workspace_path,
 )
+from mock_sandbox_server import MockSandboxServer
 
 
 class _StubHandler(BaseHTTPRequestHandler):
@@ -251,6 +252,25 @@ class SandboxClientTests(unittest.TestCase):
             with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": tmp}, clear=True):
                 cfg = resolve_config(api_key="")
                 self.assertEqual(cfg["api_key"], "")
+
+    def test_list_sandboxes_by_session_filters_active_and_session(self):
+        with MockSandboxServer() as srv:
+            client = SandboxClient(base_url=srv.url, api_key="sk-mock-stateset")
+            sid_a = "11111111-1111-5111-8111-111111111111"
+            sid_b = "22222222-2222-5222-8222-222222222222"
+            sb1 = client.create_sandbox(dict(session_id=sid_a))["sandbox_id"]
+            sb2 = client.create_sandbox(dict(session_id=sid_a))["sandbox_id"]
+            sb3 = client.create_sandbox(dict(session_id=sid_b))["sandbox_id"]
+            client.stop_sandbox(sb2)
+
+            active_a = client.list_sandboxes_by_session(sid_a, active_only=True)
+            self.assertEqual([s["sandbox_id"] for s in active_a], [sb1])
+
+            all_a = client.list_sandboxes_by_session(sid_a, active_only=False)
+            self.assertEqual(sorted(s["sandbox_id"] for s in all_a), sorted([sb1, sb2]))
+
+            active_b = client.list_sandboxes_by_session(sid_b, active_only=True)
+            self.assertEqual([s["sandbox_id"] for s in active_b], [sb3])
 
 
 if __name__ == "__main__":

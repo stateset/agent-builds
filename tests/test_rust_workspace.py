@@ -279,6 +279,77 @@ class RustWorkspaceTests(unittest.TestCase):
             self.assertEqual(delta["changed_files"], ["src/lib.rs", "src/new.rs"])
             self.assertEqual(delta["deleted_files"], ["src/old.rs"])
 
+    def test_buildrignore_filters_archive_git_delta_and_non_git_workspaces(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "monorepo"
+            (repo / "src").mkdir(parents=True)
+            (repo / "docs" / "guides").mkdir(parents=True)
+            (repo / "bindings" / "python").mkdir(parents=True)
+            (repo / "assets").mkdir(parents=True)
+            (repo / ".buildrignore").write_text(
+                "# Skip non-Rust docs, bindings, and large binary assets\n"
+                "docs/\n"
+                "!docs/keep.md\n"
+                "bindings/*\n"
+                "*.wasm\n"
+                "**/*.bin\n",
+                encoding="utf-8",
+            )
+            (repo / "Cargo.toml").write_text(
+                '[package]\nname = "demo"\nversion = "0.1.0"\n', encoding="utf-8"
+            )
+            (repo / "src" / "lib.rs").write_text("pub fn v() {}\n", encoding="utf-8")
+            (repo / "docs" / "intro.md").write_text("skip\n", encoding="utf-8")
+            (repo / "docs" / "guides" / "deep.md").write_text(
+                "skip\n", encoding="utf-8"
+            )
+            (repo / "docs" / "keep.md").write_text("keep\n", encoding="utf-8")
+            (repo / "bindings" / "python" / "sdk.py").write_text(
+                "skip\n", encoding="utf-8"
+            )
+            (repo / "assets" / "app.wasm").write_bytes(b"\x00asm")
+            (repo / "assets" / "blob.bin").write_bytes(b"\x01\x02")
+            (repo / "root.bin").write_bytes(b"\x03\x04")
+
+            # 1. Non-git workspace respects .buildrignore + negation!
+            non_git_files = rw.collect_workspace_files(repo)
+            self.assertEqual(
+                non_git_files,
+                [".buildrignore", "Cargo.toml", "docs/keep.md", "src/lib.rs"],
+            )
+
+            # 2. Git workspace archive respects .buildrignore even for tracked files
+            _git(repo, "init", "-q")
+            _git(repo, "config", "user.email", "dev@example.com")
+            _git(repo, "config", "user.name", "Dev")
+            _git(repo, "add", "-A")
+            _git(repo, "commit", "-q", "-m", "base")
+            base = subprocess.check_output(
+                ["git", "-C", str(repo), "rev-parse", "HEAD"], text=True
+            ).strip()
+
+            git_files = rw.collect_workspace_files(repo)
+            self.assertEqual(
+                git_files,
+                [".buildrignore", "Cargo.toml", "docs/keep.md", "src/lib.rs"],
+            )
+
+            # 3. Git delta filters ignored modifications, untracked ignored files, and ignored deletions
+            (repo / "docs" / "intro.md").unlink()
+            (repo / "bindings" / "python" / "sdk.py").write_text(
+                "edited skip\n", encoding="utf-8"
+            )
+            (repo / "assets" / "extra.wasm").write_bytes(b"\x00asm2")
+            (repo / "docs" / "keep.md").write_text("keep updated\n", encoding="utf-8")
+            (repo / "src" / "lib.rs").write_text(
+                "pub fn v() -> i32 { 1 }\n", encoding="utf-8"
+            )
+
+            delta = rw.pack_git_delta(repo, base)
+            self.assertTrue(delta["can_delta"])
+            self.assertEqual(delta["changed_files"], ["docs/keep.md", "src/lib.rs"])
+            self.assertEqual(delta["deleted_files"], [])
+
 
 if __name__ == "__main__":
     unittest.main()
