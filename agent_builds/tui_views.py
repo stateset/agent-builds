@@ -71,6 +71,11 @@ VIEWS = (
     View(
         15, "Submissions", "Inspect this dashboard's receipts and unconfirmed attempts"
     ),
+    View(
+        16,
+        "Cloud swarms",
+        "Inspect offloaded Rust build swarms and cloud workers; read only",
+    ),
 )
 
 
@@ -328,6 +333,7 @@ def choose_menu(screen, picker, paint, title, reason):
 
 
 _FULL_FOOTERS = {
+    16: "V views  j/k swarm  PgUp/Dn scroll  c cancel  r reconcile  v next  ? q",
     15: "V views Tab/Shift+Tab receipt j/k PgUp/Dn Home/End J job U jobs ? q",
     14: "V views / find j/k PgUp/Dn Home/End w jobs i details l logs g blocker ? q",
     0: "V views  / find  l logs  w why  ? help  q quit",
@@ -341,6 +347,7 @@ _FULL_FOOTERS = {
     13: "V views  b back  J job  / find  n/N match  End live  l jobs  ? help  q quit",
 }
 _MEDIUM_FOOTERS = {
+    16: "V j/k swarm PgUp/Dn c cancel r reconcile v ? q",
     15: "V Tab receipt j/k Pg Home/End U jobs ? q",
     14: "V / j/k PgUp/Dn Home/End w jobs i details l logs g ? q",
     0: "V views / find l logs w why ? help q quit",
@@ -354,6 +361,7 @@ _MEDIUM_FOOTERS = {
     13: "V b back J job / find n/N match End live l jobs ? q",
 }
 _COMPACT_FOOTERS = {
+    16: "V j/k PgUp/Dn v ? q",
     15: "V Tab j/k Pg U ? q",
     14: "V / j/k w i l g ? q",
     0: "V j/k w / f l J ? q",

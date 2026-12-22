@@ -348,7 +348,10 @@ def parser(run_only=False):
     mcp_sub = mcp.add_subparsers(dest='mcp_action', required=True)
     mcp_serve = mcp_sub.add_parser('serve', help='Read newline-delimited MCP on stdin; protocol messages only on stdout')
     mcp_serve.add_argument('--read-only', action='store_true', help='Expose inspection tools only')
+    mcp_serve.add_argument('--profile', choices=['all', 'swarm'], default='all', help='Tool profile: all (default) or swarm (focused cloud Rust build swarm tools only)')
     mcp_serve.add_argument('--allow-root', action='append', help='Allow new command working directories only under this absolute root; repeat as needed. Not an OS sandbox.')
+    from .swarm_cli import add_parser as add_swarm_parser
+    add_swarm_parser(sub)
     watches = sub.add_parser('watch', help='Observe external completion with short queued read-only probes and no idle reservations')
     watch_sub = watches.add_subparsers(dest='watch_action', required=True)
     watch_start = watch_sub.add_parser('start')
@@ -389,7 +392,7 @@ def parser(run_only=False):
 
 def main():
     arguments = sys.argv[1:]
-    if arguments[:2] in (['task', 'add'], ['remote', 'run']):
+    if arguments[:2] in (['task', 'add'], ['remote', 'run'], ['swarm', 'run']):
         boundary = arguments.index('--') if '--' in arguments else len(arguments)
         args = parser().parse_args(arguments[:boundary])
         args.command = arguments[boundary + 1:]
@@ -483,7 +486,13 @@ def main():
             from .execution_policy import configure
             configure(args.allow_root)
             from .mcp import serve
-            return serve(args.read_only)
+            return serve(args.read_only, profile=args.profile)
+        if args.action == 'swarm-worker':
+            from .swarm_builds import control
+            return control(args.swarm)
+        if args.action == 'swarm':
+            from .swarm_cli import handle_swarm
+            return handle_swarm(args)
         if args.action in (None, 'tui'):
             from .tui import launch
             launch(getattr(args, 'cwd', os.getcwd()))

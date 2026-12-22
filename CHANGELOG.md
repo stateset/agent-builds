@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+- Add Cloud Rust Build Swarms (`buildr swarm ...` and 10 `buildr_swarm_*` MCP
+  tools, plus `buildr mcp serve --profile swarm`) to offload Rust `check`,
+  `clippy`, `test`, `build`, `verify`, and custom commands to parallel StateSet
+  Sandbox cloud workers while reserving zero local workstation CPU/RAM slots.
+
+- Add pure-Python Cargo workspace discovery, wave/bin-packing sharding,
+  clean source archives, incremental git dirty-tree delta sync, 3-tier CoW
+  caching (`repo_cache` -> CSI `snapshot` -> `ephemeral`), SHA-256 artifact
+  downloads, structured `rustc`/`cargo test` diagnostic parsing, non-retrying
+  remote reconciliation, and optional Mode 2 agentic fix escalation that saves
+  unified git patches without mutating the local checkout.
+
+- Keep cloud swarm state in an isolated WAL store (`swarms.sqlite3`) so the
+  live Buildr queue stays at `SCHEMA_VERSION=2`, and add TUI View 16 (`Cloud
+  swarms`) for Ghostty, Herdr, and tmux panes.
+
 ## 0.26.5 — 2026-10-20
 
 - Recover empty job searches through discoverable browsing actions. Show compact

@@ -55,10 +55,12 @@ async def verify(output):
         async with ClientSession(reader, writer) as session:
             initialized = await session.initialize()
             tools = await session.list_tools()
-            assert len(tools.tools) == 22
+            assert len(tools.tools) == 32
             assert all(tool.inputSchema['type'] == 'object' for tool in tools.tools)
             status = await call(session, 'buildr_status', {})
             assert status['initialized'] is False
+            swarms = await call(session, 'buildr_swarm_list', {})
+            assert swarms['initialized'] is False and swarms['swarms'] == []
             assert status['queue_health']['status']=='uninitialized' and not status['queue_health']['changes_applied']
             diagnostics = await call(session,'buildr_diagnose',{})
             assert diagnostics['initialized'] is False and not diagnostics['changes_applied']

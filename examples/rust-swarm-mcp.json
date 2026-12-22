@@ -1,0 +1,19 @@
+{
+  "mcpServers": {
+    "buildr-rust-swarm": {
+      "command": "/absolute/path/to/buildr",
+      "args": [
+        "mcp",
+        "serve",
+        "--profile",
+        "swarm",
+        "--allow-root",
+        "/absolute/path/to/repos"
+      ],
+      "env": {
+        "STATESET_API_KEY": "${STATESET_API_KEY}",
+        "STATESET_BASE_URL": "https://api.sandbox.stateset.app"
+      }
+    }
+  }
+}

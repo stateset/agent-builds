@@ -141,8 +141,18 @@ def tool(root, key):
         "groups",
         "watches",
         "advisor",
+        "swarms",
     ):
         raise ValueError("Unknown tool read: " + str(kind))
+    if kind == "swarms":
+        from .swarm_store import SwarmStore
+
+        sw_store = SwarmStore(root, read_only=True)
+        try:
+            with sw_store.read_snapshot():
+                return sw_store.list_swarms(limit=20)
+        finally:
+            sw_store.close()
     with _reader(root) as reader:
         if kind == "advisor":
             from .advice import report
