@@ -507,7 +507,7 @@ class SandboxClient:
             "/sandbox/create",
             body=body,
             idempotency_key=key,
-            timeout=max(self.timeout, 180.0),
+            timeout=max(self.timeout, 240.0),
         )
 
     def create_from_template(self, template_id, options=None, idempotency_key=None):
@@ -519,7 +519,7 @@ class SandboxClient:
             "/sandbox/create-from-template",
             body=body,
             idempotency_key=key,
-            timeout=max(self.timeout, 180.0),
+            timeout=max(self.timeout, 240.0),
         )
 
     def get_sandbox(self, sandbox_id):

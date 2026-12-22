@@ -608,6 +608,57 @@ def _base_cargo_env(definition):
     return env
 
 
+def _detect_workspace_toolchain_channel(cwd):
+    """Return channel from rust-toolchain.toml or rust-toolchain if present."""
+    root = Path(cwd)
+    for fname in ("rust-toolchain.toml", "rust-toolchain"):
+        path = root / fname
+        if not path.is_file():
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        m = re.search(r'(?m)^\s*channel\s*=\s*["\']([^"\']+)["\']', text)
+        if m:
+            return m.group(1).strip()
+        for line in text.splitlines():
+            clean = line.split("#", 1)[0].strip()
+            if clean and not clean.startswith("[") and "=" not in clean:
+                return clean
+    return None
+
+
+def _parse_detected_toolchain(stdout):
+    for line in str(stdout or "").splitlines():
+        if line.startswith("BUILDR_RUSTUP_TOOLCHAIN="):
+            value = line.split("=", 1)[1].strip()
+            if value and re.fullmatch(r"[A-Za-z0-9._-]+", value):
+                return value
+    return None
+
+
+def _effective_worker_env(definition, sandbox_slot=None):
+    """Build cargo env for a cloud worker, handling rust-toolchain.toml on RO root."""
+    env = _base_cargo_env(definition)
+    user_env = definition.get("env") or {}
+    if "RUSTUP_TOOLCHAIN" in user_env or "RUSTUP_HOME" in user_env:
+        return env
+    channel = _detect_workspace_toolchain_channel(definition["cwd"])
+    if not channel:
+        return env
+    lower = channel.lower()
+    if "nightly" in lower or "beta" in lower:
+        env["RUSTUP_HOME"] = "/workspace/.rustup"
+    else:
+        detected = ((sandbox_slot or {}).get("sync_info") or {}).get(
+            "detected_toolchain"
+        )
+        if detected:
+            env["RUSTUP_TOOLCHAIN"] = detected
+    return env
+
+
 def _sync_workspace_into_sandbox(
     client, sandbox_id, cwd, sync_mode="auto", base_commit=None, archive_cache=None
 ):
@@ -632,6 +683,7 @@ def _sync_workspace_into_sandbox(
                         code="SYNC_DELETE_FAILED",
                     )
             uploaded = 0
+            detected_tc = None
             if delta.get("archive_bytes"):
                 remote_tar = "/workspace/.buildr-sync/delta.tar.gz"
                 client.upload_bytes(sandbox_id, remote_tar, delta["archive_bytes"])
@@ -641,6 +693,8 @@ def _sync_workspace_into_sandbox(
                         "set -euo pipefail",
                         "tar -xzf /workspace/.buildr-sync/delta.tar.gz -C /workspace",
                         "rm -f /workspace/.buildr-sync/delta.tar.gz",
+                        'tc="$(ls -1 "${RUSTUP_HOME:-/home/sandbox/.rustup}/toolchains" 2>/dev/null | head -n 1 || true)"',
+                        'if [ -n "$tc" ]; then echo "BUILDR_RUSTUP_TOOLCHAIN=$tc"; fi',
                     ]
                 )
                 res = client.execute(
@@ -657,12 +711,14 @@ def _sync_workspace_into_sandbox(
                         ),
                         code="SYNC_EXTRACT_FAILED",
                     )
+                detected_tc = _parse_detected_toolchain(res.get("stdout"))
             return dict(
                 sync_mode="delta",
                 base_commit=base_commit,
                 changed_files=len(delta.get("changed_files") or []),
                 deleted_files=len(deleted),
                 uploaded_bytes=uploaded,
+                detected_toolchain=detected_tc,
             )
 
     # Full clean archive overlay (preserves /workspace/.cargo and /workspace/target!)
@@ -681,6 +737,8 @@ def _sync_workspace_into_sandbox(
             "mkdir -p /workspace/.cargo /workspace/target",
             "tar -xzf /workspace/.buildr-sync/source.tar.gz -C /workspace",
             "rm -f /workspace/.buildr-sync/source.tar.gz",
+            'tc="$(ls -1 "${RUSTUP_HOME:-/home/sandbox/.rustup}/toolchains" 2>/dev/null | head -n 1 || true)"',
+            'if [ -n "$tc" ]; then echo "BUILDR_RUSTUP_TOOLCHAIN=$tc"; fi',
         ]
     )
     res = client.execute(
@@ -701,6 +759,7 @@ def _sync_workspace_into_sandbox(
         base_commit=(packed.get("git") or {}).get("head"),
         file_count=packed["file_count"],
         uploaded_bytes=packed["compressed_bytes"],
+        detected_toolchain=_parse_detected_toolchain(res.get("stdout")),
     )
 
 
@@ -943,7 +1002,7 @@ def _provision_worker_pool(
                             + " || true\nsync"
                         ),
                         working_dir="/workspace",
-                        env=base_env,
+                        env=_effective_worker_env(definition, dict(sync_info=sync_res)),
                         timeout_ms=300000,
                     )
                 if cancel_check():
@@ -1329,6 +1388,7 @@ def _run_one_build_worker(
             )
             sandbox_slot["synced"] = True
             sandbox_slot["sync_info"] = sync_info
+            sandbox_slot["sync_bytes_accounted"] = True
             sync_bytes = int(sync_info.get("uploaded_bytes", 0))
             sync_mode_used = str(sync_info.get("sync_mode", "archive"))
         except SandboxApiError as err:
@@ -1371,12 +1431,13 @@ def _run_one_build_worker(
         )
 
     # 2. Launch supervised build process inside the cloud sandbox
+    worker_env = _effective_worker_env(definition, sandbox_slot)
     try:
         proc = client.start_process(
             sb_id,
             worker["command"],
             working_dir="/workspace",
-            env=base_env,
+            env=worker_env,
             name="buildr-" + wid,
             timeout_seconds=worker.get("timeout_seconds")
             or definition["timeout_seconds"],

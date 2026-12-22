@@ -810,6 +810,35 @@ class CloudRustSwarmTests(unittest.TestCase):
             finally:
                 store.close()
 
+    def test_rust_toolchain_toml_overrides_to_installed_toolchain_or_writable_nightly(
+        self,
+    ):
+        (self.repo / "rust-toolchain.toml").write_text(
+            '[toolchain]\nchannel = "1.90.0"\n', encoding="utf-8"
+        )
+        definition = dict(cwd=str(self.repo), cpus="4", env={})
+        slot = dict(
+            sync_info=dict(detected_toolchain="1.99.0-x86_64-unknown-linux-gnu")
+        )
+        env = swarm_builds._effective_worker_env(definition, slot)
+        self.assertEqual(env.get("RUSTUP_TOOLCHAIN"), "1.99.0-x86_64-unknown-linux-gnu")
+        self.assertNotIn("RUSTUP_HOME", env)
+
+        # Explicit user override wins
+        custom_env = swarm_builds._effective_worker_env(
+            dict(cwd=str(self.repo), cpus="4", env={"RUSTUP_TOOLCHAIN": "1.91.0"}),
+            slot,
+        )
+        self.assertEqual(custom_env.get("RUSTUP_TOOLCHAIN"), "1.91.0")
+
+        # Nightly toolchain moves RUSTUP_HOME into writable /workspace/.rustup
+        (self.repo / "rust-toolchain.toml").write_text(
+            '[toolchain]\nchannel = "nightly-2026-01-01"\n', encoding="utf-8"
+        )
+        nightly_env = swarm_builds._effective_worker_env(definition, slot)
+        self.assertEqual(nightly_env.get("RUSTUP_HOME"), "/workspace/.rustup")
+        self.assertNotIn("RUSTUP_TOOLCHAIN", nightly_env)
+
 
 if __name__ == "__main__":
     unittest.main()
