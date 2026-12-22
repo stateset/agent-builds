@@ -71,6 +71,57 @@ class TUISwarmViewTests(unittest.TestCase):
         finally:
             sw_store.close()
 
+    def test_format_swarm_lines_surfaces_session_budget_image_and_orphan_alerts(self):
+        sample = dict(
+            id="abc123def456",
+            name="fix-demo",
+            mode="fix",
+            cwd="/tmp/demo",
+            state="uncertain",
+            elapsed_seconds=12.4,
+            worker_total=1,
+            worker_counts=dict(
+                succeeded=0,
+                failed=0,
+                running=0,
+                provisioning=0,
+                syncing=0,
+                pending=0,
+                uncertain=1,
+            ),
+            managed_swarm_id="swarm_xyz",
+            reason="Controller wait deadline exceeded",
+            cache_info=dict(
+                strategy="ephemeral",
+                cache_hit=False,
+                fallback_notes=["Provisioned 1/2 ephemeral workers; continuing"],
+            ),
+            accounting=dict(
+                cloud_vcpus_per_worker="4",
+                cloud_memory_per_worker="8Gi",
+                sync_mode="archive",
+                sync_bytes=1024,
+                session_id="11111111-1111-5111-8111-111111111111",
+                cloud_image="stateset/sandbox-rust:latest",
+                budget=dict(
+                    max_usd=2.0, spent_usd=0.1234, spent_tokens=4500, exceeded=False
+                ),
+                orphaned_sandboxes=["sb-orphan-1"],
+                orphaned_sandboxes_stopped=["sb-swept-2"],
+            ),
+            workers=[],
+            artifacts=[],
+            patches=[],
+        )
+        rendered = "\n".join(swarm_builds.format_swarm_lines(sample))
+        self.assertIn("Session ID: 11111111-1111-5111-8111-111111111111", rendered)
+        self.assertIn("Cloud Image: stateset/sandbox-rust:latest", rendered)
+        self.assertIn("Budget: $0.1234 / $2.00 | 4500 tokens", rendered)
+        self.assertIn("Orphaned cloud sandboxes (ACTIVE): sb-orphan-1", rendered)
+        self.assertIn("buildr swarm cancel abc123def456", rendered)
+        self.assertIn("Orphaned cloud sandboxes stopped: 1", rendered)
+        self.assertIn("Provisioned 1/2 ephemeral workers", rendered)
+
 
 if __name__ == "__main__":
     unittest.main()
