@@ -1018,8 +1018,10 @@ def collect_workspace_files(cwd):
     root = Path(cwd).expanduser().resolve()
     ginfo = git_info(root)
     paths = []
-    if ginfo["is_git"] and ginfo["git_root"] == str(root):
-        raw = _git(root, ["ls-files", "-co", "--exclude-standard", "-z"], binary=True)
+    if ginfo["is_git"]:
+        raw = _git(
+            root, ["ls-files", "-co", "--exclude-standard", "-z", "."], binary=True
+        )
         if raw is not None:
             for item in raw.split(b"\0"):
                 if not item:
@@ -1123,14 +1125,16 @@ def pack_git_delta(cwd, base_commit, max_bytes=DEFAULT_MAX_DELTA_BYTES):
 
     changed_raw = _git(
         root,
-        ["diff", "--name-only", "--diff-filter=ACMRTUXB", "-z", commit],
+        ["diff", "--relative", "--name-only", "--diff-filter=ACMRTUXB", "-z", commit],
         binary=True,
     )
     deleted_raw = _git(
-        root, ["diff", "--name-only", "--diff-filter=D", "-z", commit], binary=True
+        root,
+        ["diff", "--relative", "--name-only", "--diff-filter=D", "-z", commit],
+        binary=True,
     )
     untracked_raw = _git(
-        root, ["ls-files", "--others", "--exclude-standard", "-z"], binary=True
+        root, ["ls-files", "--others", "--exclude-standard", "-z", "."], binary=True
     )
     if changed_raw is None or deleted_raw is None or untracked_raw is None:
         return dict(

@@ -232,6 +232,53 @@ class RustWorkspaceTests(unittest.TestCase):
         )
         self.assertIsNone(rw.normalize_git_remote_https("/local/bare/repo.git"))
 
+    def test_subdirectory_rust_workspace_archive_and_git_delta_are_relative_to_cwd(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo_root = Path(tmp) / "monorepo"
+            rust_dir = repo_root / "rust"
+            (rust_dir / "src").mkdir(parents=True)
+            (repo_root / ".gitignore").write_text("*.generated\n", encoding="utf-8")
+            (repo_root / "README.md").write_text("root readme\n", encoding="utf-8")
+            (rust_dir / "Cargo.toml").write_text(
+                '[package]\nname = "sub"\nversion = "0.1.0"\n', encoding="utf-8"
+            )
+            (rust_dir / "src" / "lib.rs").write_text(
+                "pub fn v() -> i32 { 1 }\n", encoding="utf-8"
+            )
+            (rust_dir / "src" / "old.rs").write_text(
+                "pub fn old() {}\n", encoding="utf-8"
+            )
+            (rust_dir / "ignored.generated").write_text("ignore me\n", encoding="utf-8")
+            _git(repo_root, "init", "-q")
+            _git(repo_root, "config", "user.email", "dev@example.com")
+            _git(repo_root, "config", "user.name", "Dev")
+            _git(repo_root, "add", "-A")
+            _git(repo_root, "commit", "-q", "-m", "init monorepo")
+            base = subprocess.check_output(
+                ["git", "-C", str(repo_root), "rev-parse", "HEAD"], text=True
+            ).strip()
+
+            # Clean archive respects parent .gitignore and stays relative to rust_dir
+            files = rw.collect_workspace_files(rust_dir)
+            self.assertEqual(files, ["Cargo.toml", "src/lib.rs", "src/old.rs"])
+
+            # Modify root file (outside rust_dir), modify rust file, delete rust file, add untracked rust file
+            (repo_root / "README.md").write_text("root edited\n", encoding="utf-8")
+            (rust_dir / "src" / "lib.rs").write_text(
+                "pub fn v() -> i32 { 2 }\n", encoding="utf-8"
+            )
+            (rust_dir / "src" / "old.rs").unlink()
+            (rust_dir / "src" / "new.rs").write_text(
+                "pub fn n() {}\n", encoding="utf-8"
+            )
+
+            delta = rw.pack_git_delta(rust_dir, base)
+            self.assertTrue(delta["can_delta"])
+            self.assertEqual(delta["changed_files"], ["src/lib.rs", "src/new.rs"])
+            self.assertEqual(delta["deleted_files"], ["src/old.rs"])
+
 
 if __name__ == "__main__":
     unittest.main()

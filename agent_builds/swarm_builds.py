@@ -752,11 +752,13 @@ def _provision_worker_pool(
     """Provision ``pool_size`` cloud sandboxes using the best available CoW cache tier."""
     cwd = definition["cwd"]
     ws = definition["workspace"]
-    repo_url = (ws.get("git") or {}).get("remote_url") or ""
-    branch = (ws.get("git") or {}).get("branch") or "main"
-    head = (ws.get("git") or {}).get("head") or ""
+    ginfo = ws.get("git") or {}
+    repo_url = ginfo.get("remote_url") or ""
+    repo_at_git_root = (not ginfo.get("git_root")) or (ginfo.get("git_root") == cwd)
+    branch = ginfo.get("branch") or "main"
+    head = ginfo.get("head") or ""
     lockfile_hash = ws["lockfile_hash"]
-    repo_key = repo_url or cwd
+    repo_key = (repo_url if repo_at_git_root else "") or cwd
     cache_mode = definition["cache_mode"]
     warm_cache = definition["warm_cache"]
     base_env = _base_cargo_env(definition)
@@ -768,7 +770,7 @@ def _provision_worker_pool(
     # ------------------------------------------------------------------
     # Tier 1: StateSet CoW Repo Build Cache (/api/v1/caches/repos)
     # ------------------------------------------------------------------
-    if repo_url and cache_mode in ("repo_cache", "auto"):
+    if repo_url and repo_at_git_root and cache_mode in ("repo_cache", "auto"):
         try:
             resolved = client.resolve_repo_cache(
                 repo_url, branch=branch, lockfile_hash=lockfile_hash
