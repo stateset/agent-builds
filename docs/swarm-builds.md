@@ -121,6 +121,11 @@ planning tools.
 `buildr_submission` is also included in `--profile swarm` so agents can inspect
 durable `request_key` receipts after reconnecting.
 
+An example reusable agent skill is provided at
+[examples/skills/rust-build-swarm/SKILL.md](../examples/skills/rust-build-swarm/SKILL.md)
+(installable into `~/.agents/skills/rust-build-swarm/SKILL.md` so coding agents
+automatically prefer cloud Rust build swarms over local `cargo` invocations).
+
 ## Two swarm modes
 
 ### Mode 1: Deterministic Rust Build Swarm (default — zero LLM tokens)
