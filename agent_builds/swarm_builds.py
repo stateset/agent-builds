@@ -897,6 +897,7 @@ def _provision_worker_pool(
         # Cold seed warm-up + CSI snapshot capture when warm_cache is enabled
         if warm_cache:
             seed_id = None
+            sync_res = None
             try:
                 seed_resp = client.create_sandbox(
                     _sandbox_create_payload(definition, durable=True),
@@ -948,13 +949,29 @@ def _provision_worker_pool(
                         code="CANCELLED",
                         outcome_unknown=False,
                     )
-                snap_resp = client.create_snapshot(
-                    seed_id,
-                    name="buildr-" + swarm_id[:8],
-                    description="Buildr Rust CoW cache ({})".format(lockfile_hash[:24]),
-                    wait=True,
-                )
-                snap_id = snap_resp.get("snapshot_id") or snap_resp.get("id")
+                snap_id = None
+                try:
+                    snap_resp = client.create_snapshot(
+                        seed_id,
+                        name="buildr-" + swarm_id[:8],
+                        description="Buildr Rust CoW cache ({})".format(
+                            lockfile_hash[:24]
+                        ),
+                        wait=True,
+                    )
+                    snap_id = snap_resp.get("snapshot_id") or snap_resp.get("id")
+                    if not snap_id:
+                        fallback_notes.append(
+                            "snapshot response omitted snapshot_id; reusing warmed seed sandbox"
+                        )
+                except SandboxApiError as snap_err:
+                    if snap_err.code == "CANCELLED" or cancel_check():
+                        raise
+                    fallback_notes.append(
+                        "durable snapshot capture unavailable ({}): {}; reusing warmed seed sandbox".format(
+                            snap_err.code, snap_err.message
+                        )
+                    )
                 if snap_id:
                     store.save_cache(
                         repo_key,
@@ -1003,7 +1020,7 @@ def _provision_worker_pool(
                         fork_count=len(sandboxes),
                         fallback_notes=fallback_notes,
                     )
-                # Snapshot response didn't return ID; reuse seed_id + ephemeral for rest
+                # Snapshot unavailable or omitted ID: reuse the already-warmed seed sandbox as slot 0!
                 sandboxes = [
                     dict(
                         sandbox_id=seed_id,
@@ -1021,10 +1038,7 @@ def _provision_worker_pool(
                 return sandboxes, dict(
                     strategy="ephemeral",
                     cache_hit=False,
-                    fallback_notes=fallback_notes
-                    + [
-                        "snapshot response omitted snapshot_id; fell back to ephemeral pool"
-                    ],
+                    fallback_notes=fallback_notes,
                 )
             except SandboxApiError as err:
                 if seed_id:

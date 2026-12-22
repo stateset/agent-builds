@@ -668,6 +668,43 @@ class CloudRustSwarmTests(unittest.TestCase):
         finally:
             store.close()
 
+    def test_snapshot_feature_disabled_reuses_warmed_seed_sandbox(self):
+        with MockSandboxServer(enable_snapshots=False, enable_repo_caches=False) as srv:
+            client = SandboxClient(base_url=srv.url, api_key="sk-mock-stateset")
+            store = SwarmStore(self.state_dir)
+            try:
+                swarm_id = swarm_builds.create_build_swarm(
+                    store,
+                    dict(
+                        cwd=str(self.repo),
+                        action="test",
+                        max_workers=2,
+                        cache_mode="snapshot",
+                    ),
+                )
+                swarm_builds.control(
+                    swarm_id,
+                    client=client,
+                    poll_interval=0.02,
+                    state_root=self.state_dir,
+                )
+                res = store.get_swarm(swarm_id)
+                self.assertEqual(res["state"], "succeeded")
+                self.assertEqual(res["cache_info"]["strategy"], "ephemeral")
+                # Only 2 total sandboxes provisioned (warmed seed reused as slot 0 + 1 ephemeral), not 3!
+                self.assertEqual(len(srv.state.sandboxes), 2)
+                self.assertTrue(
+                    all(sb["stopped"] for sb in srv.state.sandboxes.values())
+                )
+                self.assertTrue(
+                    any(
+                        "reusing warmed seed sandbox" in note
+                        for note in res["cache_info"].get("fallback_notes", [])
+                    )
+                )
+            finally:
+                store.close()
+
 
 if __name__ == "__main__":
     unittest.main()
