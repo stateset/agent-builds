@@ -878,6 +878,7 @@ def _provision_worker_pool(
                     sb_timeout,
                     cached.get("base_commit") or None,
                     cancel_check,
+                    fallback_notes=fallback_notes,
                 )
                 store.record_cache_hit(repo_key, lockfile_hash, "snapshot")
                 return sandboxes, dict(
@@ -1006,6 +1007,7 @@ def _provision_worker_pool(
                             sb_timeout,
                             head,
                             cancel_check,
+                            fallback_notes=fallback_notes,
                         )
                         for entry in more:
                             entry["synced"] = True
@@ -1032,11 +1034,25 @@ def _provision_worker_pool(
                     )
                 ]
                 if pool_size > 1:
-                    sandboxes.extend(
-                        _create_ephemeral_pool(
-                            client, swarm_id, definition, pool_size - 1, cancel_check
+                    try:
+                        sandboxes.extend(
+                            _create_ephemeral_pool(
+                                client,
+                                swarm_id,
+                                definition,
+                                pool_size - 1,
+                                cancel_check,
+                                fallback_notes=fallback_notes,
+                            )
                         )
-                    )
+                    except SandboxApiError as eph_err:
+                        if eph_err.code == "CANCELLED" or cancel_check():
+                            raise
+                        fallback_notes.append(
+                            "additional ephemeral workers unavailable ({}): {}; continuing with warmed seed sandbox".format(
+                                eph_err.code, eph_err.message
+                            )
+                        )
                 return sandboxes, dict(
                     strategy="ephemeral",
                     cache_hit=False,
@@ -1058,12 +1074,99 @@ def _provision_worker_pool(
     # Tier 3: Ephemeral sandbox-rust worker pool
     # ------------------------------------------------------------------
     sandboxes = _create_ephemeral_pool(
-        client, swarm_id, definition, pool_size, cancel_check
+        client,
+        swarm_id,
+        definition,
+        pool_size,
+        cancel_check,
+        fallback_notes=fallback_notes,
     )
     return sandboxes, dict(
         strategy="ephemeral",
         cache_hit=False,
         fallback_notes=fallback_notes,
+    )
+
+
+def _stop_sandbox_ids(client, sandbox_ids):
+    for sb_id in sandbox_ids:
+        try:
+            client.stop_sandbox(sb_id)
+        except SandboxApiError:
+            pass
+
+
+def _collect_sandbox_pool(
+    client, count, worker_fn, cancel_check, fallback_notes=None, label="cloud"
+):
+    """Provision up to ``count`` sandboxes in parallel without leaking siblings on partial failure.
+
+    Always drains every in-flight create/fork future so no late-finishing pod is
+    orphaned. If at least one worker reaches ``running`` and the swarm was not
+    cancelled, degrades gracefully to the healthy subset and records a note.
+    """
+    lock = threading.Lock()
+    tracked_ids: List[str] = []
+
+    def _track(sb_id):
+        with lock:
+            if sb_id not in tracked_ids:
+                tracked_ids.append(sb_id)
+
+    def _run_slot(slot):
+        return worker_fn(slot, _track)
+
+    ready: List[Dict[str, Any]] = []
+    errors: List[Exception] = []
+    try:
+        with ThreadPoolExecutor(max_workers=min(4, max(1, count))) as pool:
+            futures = [pool.submit(_run_slot, i) for i in range(count)]
+            for fut in as_completed(futures):
+                try:
+                    ready.append(fut.result())
+                except Exception as exc:
+                    errors.append(exc)
+    except BaseException:
+        _stop_sandbox_ids(client, list(tracked_ids))
+        raise
+
+    cancelled = bool(cancel_check and cancel_check()) or any(
+        isinstance(err, SandboxApiError) and err.code == "CANCELLED" for err in errors
+    )
+    if cancelled:
+        _stop_sandbox_ids(client, list(tracked_ids))
+        raise SandboxApiError(
+            "Cancelled during sandbox provisioning",
+            code="CANCELLED",
+            outcome_unknown=False,
+        )
+
+    ready_ids = {sb["sandbox_id"] for sb in ready}
+    stray_ids = [sb_id for sb_id in tracked_ids if sb_id not in ready_ids]
+    if stray_ids:
+        _stop_sandbox_ids(client, stray_ids)
+
+    if ready:
+        if errors and fallback_notes is not None:
+            first = errors[0]
+            detail = (
+                "{}: {}".format(first.code, first.message)
+                if isinstance(first, SandboxApiError)
+                else str(first)
+            )
+            fallback_notes.append(
+                "Provisioned {}/{} {} workers ({} failed: {}); continuing with {} healthy worker(s)".format(
+                    len(ready), count, label, len(errors), detail, len(ready)
+                )
+            )
+        return ready
+
+    if errors:
+        raise errors[0]
+    raise SandboxApiError(
+        "No cloud sandboxes were provisioned",
+        code="PROVISION_FAILED",
+        outcome_unknown=False,
     )
 
 
@@ -1076,8 +1179,9 @@ def _fork_snapshot_pool(
     timeout_seconds,
     base_commit,
     cancel_check,
+    fallback_notes=None,
 ):
-    def _fork_one(slot):
+    def _fork_one(slot, track):
         resp = client.fork_from_snapshot(
             seed_sandbox_id,
             snapshot_id,
@@ -1093,30 +1197,27 @@ def _fork_snapshot_pool(
             raise SandboxApiError(
                 "fork_from_snapshot returned no sandbox_id", code="INVALID_RESPONSE"
             )
+        track(sb_id)
         if str(resp.get("status") or "").lower() != "running":
             client.wait_for_sandbox(sb_id, cancel_check=cancel_check)
         return dict(sandbox_id=sb_id, base_commit=base_commit, synced=False)
 
-    created = []
-    try:
-        with ThreadPoolExecutor(max_workers=min(4, max(1, count))) as pool:
-            futures = [pool.submit(_fork_one, i) for i in range(count)]
-            for fut in as_completed(futures):
-                created.append(fut.result())
-        return created
-    except BaseException:
-        for sb in created:
-            try:
-                client.stop_sandbox(sb["sandbox_id"])
-            except SandboxApiError:
-                pass
-        raise
+    return _collect_sandbox_pool(
+        client,
+        count,
+        _fork_one,
+        cancel_check,
+        fallback_notes=fallback_notes,
+        label="snapshot-fork",
+    )
 
 
-def _create_ephemeral_pool(client, swarm_id, definition, count, cancel_check):
+def _create_ephemeral_pool(
+    client, swarm_id, definition, count, cancel_check, fallback_notes=None
+):
     payload = _sandbox_create_payload(definition, durable=False)
 
-    def _create_one(slot):
+    def _create_one(slot, track):
         resp = client.create_sandbox(
             payload,
             idempotency_key="buildr-eph-{}-{}-{}".format(
@@ -1128,24 +1229,19 @@ def _create_ephemeral_pool(client, swarm_id, definition, count, cancel_check):
             raise SandboxApiError(
                 "create_sandbox returned no sandbox_id", code="INVALID_RESPONSE"
             )
+        track(sb_id)
         if str(resp.get("status") or "").lower() != "running":
             client.wait_for_sandbox(sb_id, cancel_check=cancel_check)
         return dict(sandbox_id=sb_id, base_commit=None, synced=False)
 
-    created = []
-    try:
-        with ThreadPoolExecutor(max_workers=min(4, max(1, count))) as pool:
-            futures = [pool.submit(_create_one, i) for i in range(count)]
-            for fut in as_completed(futures):
-                created.append(fut.result())
-        return created
-    except BaseException:
-        for sb in created:
-            try:
-                client.stop_sandbox(sb["sandbox_id"])
-            except SandboxApiError:
-                pass
-        raise
+    return _collect_sandbox_pool(
+        client,
+        count,
+        _create_one,
+        cancel_check,
+        fallback_notes=fallback_notes,
+        label="ephemeral",
+    )
 
 
 def _download_worker_artifacts(

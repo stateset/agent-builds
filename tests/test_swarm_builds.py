@@ -705,6 +705,66 @@ class CloudRustSwarmTests(unittest.TestCase):
             finally:
                 store.close()
 
+    def test_partial_pool_create_failure_degrades_cleanly_without_leaking_sandboxes(
+        self,
+    ):
+        from agent_builds.sandbox_client import SandboxApiError
+
+        with MockSandboxServer(enable_snapshots=False, enable_repo_caches=False) as srv:
+            client = SandboxClient(base_url=srv.url, api_key="sk-mock-stateset")
+            orig_create = client.create_sandbox
+            call_lock = threading.Lock()
+            calls = [0]
+
+            def flaky_create(options=None, idempotency_key=None):
+                with call_lock:
+                    calls[0] += 1
+                    n = calls[0]
+                if n == 2:
+                    raise SandboxApiError(
+                        "Transient GKE pod timeout",
+                        status=500,
+                        code="INTERNAL_ERROR",
+                        outcome_unknown=True,
+                    )
+                time.sleep(0.05)
+                return orig_create(options=options, idempotency_key=idempotency_key)
+
+            client.create_sandbox = flaky_create
+            store = SwarmStore(self.state_dir)
+            try:
+                swarm_id = swarm_builds.create_build_swarm(
+                    store,
+                    dict(
+                        cwd=str(self.repo),
+                        action="test",
+                        max_workers=3,
+                        cache_mode="none",
+                    ),
+                )
+                swarm_builds.control(
+                    swarm_id,
+                    client=client,
+                    poll_interval=0.02,
+                    state_root=self.state_dir,
+                )
+                res = store.get_swarm(swarm_id)
+                self.assertEqual(res["state"], "succeeded")
+                self.assertEqual(res["worker_counts"]["succeeded"], 3)
+                # 2 healthy pods completed all 3 shards and were both cleanly stopped (0 leaks!)
+                self.assertEqual(len(srv.state.sandboxes), 2)
+                self.assertTrue(
+                    all(sb["stopped"] for sb in srv.state.sandboxes.values())
+                )
+                self.assertTrue(
+                    any(
+                        "Provisioned 2/3" in note
+                        for note in res["cache_info"].get("fallback_notes", [])
+                    )
+                )
+            finally:
+                store.close()
+
 
 if __name__ == "__main__":
     unittest.main()
