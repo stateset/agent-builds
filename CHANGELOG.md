@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.27.2 — 2026-12-22
+
+- Surface cloud swarm `session_id`, resolved Mode 2 `cloud_image`, LLM
+  `budget` (`spent_usd` / `max_usd` / `spent_tokens`), active/stopped
+  `orphaned_sandboxes` alerts with explicit `buildr swarm cancel` guidance, and
+  cache/provisioning fallback notes in human-readable CLI output and TUI
+  View 16 (`format_swarm_lines`).
+
+- Document `.buildrignore` filtering and `session_id` orphan recovery in the
+  bundled `rust-build-swarm` agent skill.
+
 ## 0.27.1 — 2026-12-22
 
 - Support `.buildrignore` in the Rust workspace root across clean archives,

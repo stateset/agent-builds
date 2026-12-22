@@ -2896,6 +2896,42 @@ def format_swarm_lines(swarm):
                 acc.get("sync_bytes", 0),
             )
         )
+        for note in (cache.get("fallback_notes") or [])[:3]:
+            lines.append("  note: " + str(note)[:160])
+    if acc.get("session_id"):
+        lines.append("Session ID: " + str(acc["session_id"]))
+    if acc.get("cloud_image"):
+        lines.append("Cloud Image: " + str(acc["cloud_image"]))
+    if isinstance(acc.get("budget"), dict):
+        b = acc["budget"]
+        spent = b.get("spent_usd")
+        cap = b.get("max_usd")
+        tokens = b.get("spent_tokens")
+        budget_parts = []
+        if spent is not None and cap is not None:
+            budget_parts.append("${:.4f} / ${:.2f}".format(float(spent), float(cap)))
+        elif cap is not None:
+            budget_parts.append("cap ${:.2f}".format(float(cap)))
+        if tokens is not None:
+            budget_parts.append("{} tokens".format(int(tokens)))
+        if b.get("exceeded"):
+            budget_parts.append("EXCEEDED")
+        if budget_parts:
+            lines.append("Budget: " + " | ".join(budget_parts))
+    if acc.get("orphaned_sandboxes"):
+        orphans = [str(s) for s in acc["orphaned_sandboxes"]]
+        lines.append(
+            "Orphaned cloud sandboxes (ACTIVE): {} (run `buildr swarm cancel {}` to stop them)".format(
+                ", ".join(orphans[:6]), swarm["id"]
+            )
+        )
+    if acc.get("orphaned_sandboxes_stopped"):
+        stopped = [str(s) for s in acc["orphaned_sandboxes_stopped"]]
+        lines.append(
+            "Orphaned cloud sandboxes stopped: {} ({})".format(
+                len(stopped), ", ".join(s[:12] for s in stopped[:6])
+            )
+        )
     if swarm.get("managed_swarm_id"):
         lines.append("Managed Swarm ID: " + swarm["managed_swarm_id"])
     if swarm.get("reason"):
