@@ -507,7 +507,7 @@ class SandboxClient:
             "/sandbox/create",
             body=body,
             idempotency_key=key,
-            timeout=max(self.timeout, 120.0),
+            timeout=max(self.timeout, 180.0),
         )
 
     def create_from_template(self, template_id, options=None, idempotency_key=None):
@@ -519,7 +519,7 @@ class SandboxClient:
             "/sandbox/create-from-template",
             body=body,
             idempotency_key=key,
-            timeout=max(self.timeout, 120.0),
+            timeout=max(self.timeout, 180.0),
         )
 
     def get_sandbox(self, sandbox_id):
@@ -799,7 +799,7 @@ class SandboxClient:
             "/sandbox/" + urllib.parse.quote(str(sandbox_id), safe="") + "/snapshots",
             body=body,
             idempotency_key=key,
-            timeout=max(self.timeout, 150.0),
+            timeout=max(self.timeout, 180.0),
         )
 
     def get_snapshot(self, sandbox_id, snapshot_id):
@@ -833,7 +833,7 @@ class SandboxClient:
             "/sandbox/" + urllib.parse.quote(str(sandbox_id), safe="") + "/fork",
             body=body,
             idempotency_key=key,
-            timeout=max(self.timeout, 120.0),
+            timeout=max(self.timeout, 180.0),
         )
 
     def delete_snapshot(self, sandbox_id, snapshot_id):

@@ -51,7 +51,7 @@ from .swarm_store import (
 
 DEFAULT_CPUS = "4"
 DEFAULT_MEMORY = "8Gi"
-DEFAULT_EPHEMERAL_STORAGE = "20Gi"
+DEFAULT_EPHEMERAL_STORAGE = None
 DEFAULT_WORKSPACE_SIZE = "20Gi"
 DEFAULT_TEMPLATE = "rust"
 DEFAULT_MAX_WORKERS = 4
@@ -108,14 +108,16 @@ def _validate_resource_fields(spec):
         raise ValueError(
             'Invalid memory quantity (e.g. "4Gi", "8Gi", "32Gi"): ' + memory
         )
-    ephemeral_storage = str(
-        spec.get("ephemeral_storage") or DEFAULT_EPHEMERAL_STORAGE
-    ).strip()
-    m_st = _STORAGE_RE.fullmatch(ephemeral_storage)
-    if not m_st or not 1 <= int(m_st.group(1)) <= 50:
-        raise ValueError(
-            "ephemeral_storage must be between 1Gi and 50Gi: " + ephemeral_storage
-        )
+    raw_eph = spec.get("ephemeral_storage")
+    if raw_eph is None or str(raw_eph).strip() == "":
+        ephemeral_storage = None
+    else:
+        ephemeral_storage = str(raw_eph).strip()
+        m_st = _STORAGE_RE.fullmatch(ephemeral_storage)
+        if not m_st or not 1 <= int(m_st.group(1)) <= 50:
+            raise ValueError(
+                "ephemeral_storage must be between 1Gi and 50Gi: " + ephemeral_storage
+            )
     workspace_size = str(spec.get("workspace_size") or DEFAULT_WORKSPACE_SIZE).strip()
     m_ws = _STORAGE_RE.fullmatch(workspace_size)
     if not m_ws or not 1 <= int(m_ws.group(1)) <= 200:
@@ -723,10 +725,8 @@ def _sandbox_create_payload(definition, durable=False):
             persistence="persistent",
             size=definition.get("workspace_size", DEFAULT_WORKSPACE_SIZE),
         )
-    else:
-        payload["ephemeral_storage"] = definition.get(
-            "ephemeral_storage", DEFAULT_EPHEMERAL_STORAGE
-        )
+    elif definition.get("ephemeral_storage"):
+        payload["ephemeral_storage"] = definition["ephemeral_storage"]
     return payload
 
 

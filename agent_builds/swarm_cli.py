@@ -18,7 +18,7 @@ _VALID_FIX_PROVIDERS = ("agy", "claude-code", "codex", "gemini-cli", "opencode")
 _VALID_ISOLATION = ("container", "gvisor", "microvm", "kata")
 _DEFAULT_CPUS = "4"
 _DEFAULT_MEMORY = "8Gi"
-_DEFAULT_EPHEMERAL_STORAGE = "20Gi"
+_DEFAULT_EPHEMERAL_STORAGE = None
 _DEFAULT_WORKSPACE_SIZE = "20Gi"
 _DEFAULT_TEMPLATE = "rust"
 _DEFAULT_MAX_WORKERS = 4
@@ -240,7 +240,11 @@ def _add_build_options(cmd):
     )
     cmd.add_argument("--cpus", default=_DEFAULT_CPUS)
     cmd.add_argument("--memory", default=_DEFAULT_MEMORY)
-    cmd.add_argument("--ephemeral-storage", default=_DEFAULT_EPHEMERAL_STORAGE)
+    cmd.add_argument(
+        "--ephemeral-storage",
+        default=_DEFAULT_EPHEMERAL_STORAGE,
+        help="Optional pod ephemeral storage (1Gi..50Gi); omit to use cluster default",
+    )
     cmd.add_argument("--workspace-size", default=_DEFAULT_WORKSPACE_SIZE)
     cmd.add_argument(
         "--timeout", dest="timeout_seconds", type=int, default=_DEFAULT_TIMEOUT_SECONDS
