@@ -9,9 +9,11 @@ import base64
 import hashlib
 import json
 import os
+from pathlib import Path
 import re
 import socket
 import ssl
+import sys
 import time
 from typing import Any, Dict
 import urllib.error
@@ -76,9 +78,70 @@ class SandboxApiError(RuntimeError):
         return data
 
 
+def _stateset_cli_config_paths():
+    """Return candidate read-only paths for the StateSet Sandbox CLI config."""
+    paths = []
+    xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    if xdg:
+        paths.append(Path(xdg).expanduser() / "stateset-sandbox-nodejs" / "config.json")
+    else:
+        paths.append(
+            Path.home() / ".config" / "stateset-sandbox-nodejs" / "config.json"
+        )
+    if sys.platform == "darwin":
+        paths.append(
+            Path.home()
+            / "Library"
+            / "Preferences"
+            / "stateset-sandbox-nodejs"
+            / "config.json"
+        )
+    return paths
+
+
+def _load_stateset_cli_profile():
+    """Read-only fallback to the StateSet Sandbox CLI profile config.
+
+    Mirrors ``stateset-sandbox/cli/src/config.ts`` (``conf`` store) without
+    ever creating or mutating files. Returns ``{}`` when absent or unreadable.
+    """
+    for path in _stateset_cli_config_paths():
+        try:
+            if not path.is_file():
+                continue
+            with path.open("rb") as handle:
+                raw = handle.read(65536)
+            data = json.loads(raw.decode("utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        profiles = data.get("profiles")
+        if isinstance(profiles, dict):
+            profile_name = (
+                os.environ.get("STATESET_PROFILE", "").strip()
+                or str(data.get("activeProfile") or "default").strip()
+                or "default"
+            )
+            chosen = profiles.get(profile_name)
+            if isinstance(chosen, dict):
+                return chosen
+            return {}
+        return data
+    return {}
+
+
 def normalize_base_url(raw_url=None):
     """Validate and normalize the controller origin URL (https, or loopback http)."""
-    value = (raw_url or os.environ.get("STATESET_BASE_URL") or DEFAULT_BASE_URL).strip()
+    env_url = (
+        os.environ.get("STATESET_BASE_URL") or os.environ.get("STATESET_API_URL") or ""
+    ).strip()
+    cli_url = ""
+    if not raw_url and not env_url:
+        cli_profile = _load_stateset_cli_profile()
+        if isinstance(cli_profile.get("apiUrl"), str):
+            cli_url = cli_profile["apiUrl"].strip()
+    value = (raw_url or env_url or cli_url or DEFAULT_BASE_URL).strip()
     if not value:
         value = DEFAULT_BASE_URL
     parsed = urllib.parse.urlparse(value)
@@ -103,10 +166,16 @@ def normalize_base_url(raw_url=None):
 
 
 def resolve_config(base_url=None, api_key=None, org_id=None, timeout=None):
-    """Resolve explicit StateSet Sandbox connection settings from args and env."""
+    """Resolve explicit StateSet Sandbox connection settings from args, env, or CLI profile."""
     origin = normalize_base_url(base_url)
-    key = api_key if api_key is not None else os.environ.get("STATESET_API_KEY", "")
-    key = str(key).strip()
+    if api_key is not None:
+        key = str(api_key).strip()
+    elif "STATESET_API_KEY" in os.environ:
+        key = str(os.environ.get("STATESET_API_KEY") or "").strip()
+    else:
+        cli_profile = _load_stateset_cli_profile()
+        raw_cli_key = cli_profile.get("apiKey")
+        key = raw_cli_key.strip() if isinstance(raw_cli_key, str) else ""
     org = org_id if org_id is not None else os.environ.get("STATESET_ORG_ID", "")
     org = str(org).strip() or None
     if timeout is None:

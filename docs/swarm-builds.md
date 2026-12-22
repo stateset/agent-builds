@@ -25,7 +25,11 @@ StateSet Sandbox API (https://api.sandbox.stateset.app/api/v1)
 
 ## Quick start
 
-1. Set your StateSet Sandbox API key (never committed or logged):
+1. Configure your StateSet Sandbox API key (never committed or logged). Buildr
+   honors `STATESET_API_KEY`, `STATESET_BASE_URL` / `STATESET_API_URL`, and —
+   when those env vars are unset — falls back read-only to your existing
+   `stateset-sandbox` CLI profile (`~/.config/stateset-sandbox-nodejs/config.json`,
+   respecting `STATESET_PROFILE`):
 
 ```sh
 export STATESET_API_KEY="sk-sandbox-your-api-key"

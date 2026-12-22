@@ -4,14 +4,19 @@ import base64
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
+from pathlib import Path
+import tempfile
 import threading
 import unittest
+from unittest import mock
 
 from agent_builds.sandbox_client import (
     SandboxApiError,
     SandboxClient,
     encode_shell_script,
     normalize_base_url,
+    resolve_config,
     validate_workspace_path,
 )
 
@@ -187,6 +192,65 @@ class SandboxClientTests(unittest.TestCase):
         self.assertEqual(receipt["chunks"], 4)
         self.assertEqual(receipt["sha256"], hashlib.sha256(payload).hexdigest())
         self.assertEqual(self.server.files["/workspace/big.bin"], payload)
+
+    def test_resolve_config_honors_env_precedence_and_stateset_cli_profile_fallback(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_dir = Path(tmp) / "stateset-sandbox-nodejs"
+            cfg_dir.mkdir(parents=True)
+            (cfg_dir / "config.json").write_text(
+                json.dumps(
+                    dict(
+                        activeProfile="prod",
+                        profiles=dict(
+                            default=dict(
+                                apiKey="sk-default",
+                                apiUrl="https://default.sandbox.example.com",
+                            ),
+                            prod=dict(
+                                apiKey="sk-prod-from-cli",
+                                apiUrl="https://prod.sandbox.example.com/api/v1",
+                            ),
+                        ),
+                    )
+                ),
+                encoding="utf-8",
+            )
+            # 1. Reads activeProfile when env vars are unset
+            with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": tmp}, clear=True):
+                cfg = resolve_config()
+                self.assertEqual(cfg["api_key"], "sk-prod-from-cli")
+                self.assertEqual(cfg["base_url"], "https://prod.sandbox.example.com")
+
+            # 2. STATESET_PROFILE selects another named profile
+            with mock.patch.dict(
+                os.environ,
+                {"XDG_CONFIG_HOME": tmp, "STATESET_PROFILE": "default"},
+                clear=True,
+            ):
+                cfg = resolve_config()
+                self.assertEqual(cfg["api_key"], "sk-default")
+                self.assertEqual(cfg["base_url"], "https://default.sandbox.example.com")
+
+            # 3. Explicit env vars (including STATESET_API_URL) override CLI profile
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "XDG_CONFIG_HOME": tmp,
+                    "STATESET_API_KEY": "sk-env-override",
+                    "STATESET_API_URL": "https://env.sandbox.example.com/api/v1",
+                },
+                clear=True,
+            ):
+                cfg = resolve_config()
+                self.assertEqual(cfg["api_key"], "sk-env-override")
+                self.assertEqual(cfg["base_url"], "https://env.sandbox.example.com")
+
+            # 4. Explicit empty api_key="" prevents fallback (safe for tests)
+            with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": tmp}, clear=True):
+                cfg = resolve_config(api_key="")
+                self.assertEqual(cfg["api_key"], "")
 
 
 if __name__ == "__main__":
