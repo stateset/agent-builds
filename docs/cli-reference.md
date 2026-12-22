@@ -10,8 +10,28 @@ tests and verification results on the shared machine. Use the `buildr` launcher;
 the `agent-builds` command remains a compatibility entrypoint to the same queue.
 
 Agents can use the same queue through MCP: start `buildr mcp serve` as a stdio
-server. It exposes job submission, durable reconnects, bounded logs/waits and
-verification plans. See [MCP setup and tool reference](mcp.md).
+server. It exposes job submission, durable reconnects, bounded logs/waits,
+verification plans, and cloud Rust build swarms (`buildr_swarm_*`, or
+`buildr mcp serve --profile swarm` for swarm tools only). See
+[MCP setup and tool reference](mcp.md) and
+[Cloud Rust Build Swarms](swarm-builds.md).
+
+Offload heavy Rust builds from the local machine to parallel StateSet Sandbox
+cloud workers (reserving zero local CPU/RAM slots):
+
+```sh
+buildr swarm doctor --cwd /absolute/rust-repo
+buildr swarm plan --cwd /absolute/rust-repo --action verify --max-workers 4
+buildr swarm run --cwd /absolute/rust-repo --action verify --max-workers 4 --cpus 4 --memory 8Gi
+buildr swarm list
+buildr swarm show SWARM_ID
+buildr swarm logs SWARM_ID --follow
+buildr swarm cancel SWARM_ID
+buildr swarm reconcile SWARM_ID
+buildr swarm fix SWARM_ID --provider agy --budget-usd 5.0 --wait
+buildr swarm patches SWARM_ID
+buildr swarm caches
+```
 
 Press `r` in the jobs view, or use `buildr workbench JOB`, to combine bottlenecks,
 CPU/RAM alternatives and measured trial candidates. Reviewed profiles follow

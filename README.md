@@ -121,6 +121,12 @@ Point your agent's stdio MCP configuration at the installed executable:
 }
 ```
 
+To offload CPU-heavy Rust builds to parallel StateSet Sandbox cloud workers
+(reserving zero local CPU/RAM slots), set `STATESET_API_KEY` and use the
+`buildr_swarm_*` tools in the same MCP server — or run a focused Rust swarm
+server with `["mcp", "serve", "--profile", "swarm", ...]`. See
+[Cloud Rust Build Swarms](docs/swarm-builds.md).
+
 Use `command -v buildr` to find that path. Submit literal arguments once with a
 unique `request_key`, retain the returned handle and poll it. After a lost
 response, inspect or replay the same key and exact arguments. Existing MCP
@@ -171,6 +177,7 @@ split panes. See the [TUI guide](docs/tui.md) for browsing and inspection contro
 | Measured resource profiles | [Reviewed profiles](docs/reviewed-profiles.md) |
 | Representative workflow comparisons | [Workflow studies](docs/workflow-studies.md) |
 | Optional worker backends | [Workers](docs/workers.md) |
+| Cloud Rust build swarms (StateSet Sandbox) | [Cloud Rust Swarms](docs/swarm-builds.md) |
 | Queue coordination and compatibility | [Scaling](docs/scaling.md) |
 | Real runner processes and retained correctness evidence | [Process-scale checks](docs/process-scale.md) |
 | Additional commands and feature history | [CLI reference](docs/cli-reference.md) |

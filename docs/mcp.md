@@ -16,6 +16,9 @@ Launch Buildr as a local stdio MCP server from your coding agent's MCP settings:
 This is a configuration example for clients using `mcpServers`. Keep existing
 server entries when adding Buildr. For an inspection-only connection, append
 `--read-only` to `args`; mutating tools are omitted and direct calls are rejected.
+For a focused cloud Rust build swarm server without local queue mutation tools,
+append `--profile swarm` (exposes the 10 `buildr_swarm_*` tools plus
+`buildr_submission`). See [Cloud Rust Build Swarms](swarm-builds.md).
 
 For Codex, the equivalent registration command is:
 
@@ -121,11 +124,23 @@ is retained. The server itself holds no CPU/RAM build reservation.
 | `buildr_watches` | Bounded watch listing, optionally active only |
 | `buildr_watch_cancel` | Stop observation and its active local probe; external task continues |
 | `buildr_watch_resume` | Resume controller monitoring without retrying unknown probe outcomes |
+| `buildr_swarm_plan` | Discover Cargo workspace & plan parallel cloud Rust workers offline (0 local slots) |
+| `buildr_swarm_submit` | Offload Rust build/check/clippy/test/verify swarm to StateSet Sandbox pods (durable `request_key`, 0 local slots) |
+| `buildr_swarm_get` | One cloud swarm's workers, exit codes, parsed `rustc`/test diagnostics, cache stats, artifacts and patches |
+| `buildr_swarm_list` | Bounded cloud swarm listing without initializing state |
+| `buildr_swarm_wait` | Bounded polling (at most five seconds) across 1–16 cloud swarm handles |
+| `buildr_swarm_logs` | Bounded tail of one cloud worker log (or `_controller`) as untrusted output |
+| `buildr_swarm_cancel` | Explicitly cancel a cloud swarm, killing remote build processes and stopping sandboxes |
+| `buildr_swarm_reconcile` | Query StateSet Sandbox read-only to recover uncertain/interrupted swarm state without retrying |
+| `buildr_swarm_fix` | Escalate failed Rust workers to a StateSet Managed Cloud Swarm with `verify_command` loops and patch collection |
+| `buildr_swarm_caches` | Read-only inventory of locally tracked warm CoW repo caches and CSI snapshots |
 
-There are 22 tools, including 14 inspection tools in read-only mode. See
-[external completion watches](external-watches.md) for the explicit probe contract,
-native pending exit 75, resource release and recovery behavior. Reconnect clients
-that were already running against an older server to discover the added tools.
+There are 32 tools in `--profile all` (20 read-only tools under `--read-only`),
+or 11 tools in `--profile swarm` (7 read-only). See
+[external completion watches](external-watches.md) and
+[cloud Rust build swarms](swarm-builds.md) for the explicit probe, cloud offload,
+and recovery contracts. Reconnect clients that were already running against an
+older server to discover the added tools.
 
 Job and plan failures are ordinary structured tool data. A command exiting 7
 does not turn a successful `buildr_wait` observation into an MCP transport error.

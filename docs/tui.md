@@ -87,6 +87,13 @@ history likewise keeps its checkout until you leave the view.
 | `r` | Selected-job workbench |
 | `v` | Cycle views |
 
+Open **Cloud swarms** from the `V` view picker (works in both full and 20×8
+narrow split panes) to inspect offloaded Rust build swarms, cloud workers,
+parsed compiler/test diagnostics, cache/sync metrics, artifacts, and fix
+patches. Viewing is read-only and never initializes state or contacts the cloud;
+in full panes `c` cancels (requiring `yes`) and `r` reconciles explicitly. See
+[Cloud Rust Build Swarms](swarm-builds.md).
+
 In Plans, `/` searches the loaded snapshot by plan ID/name/state/reason, stage
 name/state/job ID, and confirmed job command/reason/checkout. Matching is literal
 and ignores case. Blank clears the search; Esc retains it. Counts cover only

@@ -61,7 +61,7 @@ def payload_digest(kind, arguments):
 
 
 def submit(name, arguments):
-    if name not in ('buildr_submit', 'buildr_batch_submit', 'buildr_plan_submit', 'buildr_watch_submit'):
+    if name not in ('buildr_submit', 'buildr_batch_submit', 'buildr_plan_submit', 'buildr_watch_submit', 'buildr_swarm_submit', 'buildr_swarm_fix'):
         raise ValueError('Unsupported durable submission kind')
     if not isinstance(arguments.get('request_key'), str) or not re.fullmatch(r'[A-Za-z0-9._:-]{8,128}', arguments['request_key']):
         raise ValueError('Request key must be 8 to 128 letters, numbers, dots, underscores, colons or hyphens')
@@ -80,52 +80,65 @@ def submit(name, arguments):
             if previous['payload_sha256'] != payload_digest(name, arguments) or previous['kind'] != name:
                 raise ValueError('Request key is already bound to different arguments; nothing was submitted')
             return request_result(with_reader, previous)
-        root = Path(arguments['cwd']).expanduser()
-        if not root.is_absolute() or not root.is_dir():
-            raise ValueError('cwd must be an existing absolute directory')
-        from .execution_policy import check_cwd
-        check_cwd(root)
-        config = with_reader.config()
-        if name == 'buildr_watch_submit':
-            from . import external
-            definition = external.validate({key:value for key,value in arguments.items() if key!='request_key'}, config)
-        elif name == 'buildr_plan_submit':
-            definition = plans.validate(arguments['manifest'], root, config)
-        else:
-            batch_mode = name=='buildr_batch_submit'
-            if batch_mode:
-                from .batch import command
-                submitted_command=command(arguments['manifest'])
+        if name in ('buildr_swarm_submit', 'buildr_swarm_fix'):
+            from . import swarm_builds
+            from .swarm_store import SwarmStore
+            swarm_spec = {k: v for k, v in arguments.items() if k != 'request_key'}
+            if name == 'buildr_swarm_submit':
+                swarm_builds.validate_build_spec(swarm_spec)
             else:
-                submitted_command=arguments['command']
-            if not submitted_command[0] or sum(len(x) for x in submitted_command) > (40000 if batch_mode else 32768):
-                raise ValueError('Command must have an executable and at most 32 KiB of arguments')
-            lane = arguments.get('lane', 'quick')
-            jobs = arguments.get('jobs', 1 if batch_mode else config[lane+'_jobs'])
-            memory = arguments.get('memory_gb', 1 if batch_mode else 6 if lane == 'heavy' else 2)
-            if batch_mode:
-                from .batch import validate, worker_slots
-                worker_slots(validate(arguments['manifest']), jobs)
-            if jobs > config['cpu_slots'] or memory > config['memory_gb']:
-                raise ValueError('Requested reservation exceeds the current machine budget')
-            if arguments.get('backend') == 'docker' and not arguments.get('image', config['docker_image']):
-                raise ValueError('Docker jobs require an explicit/configured image')
-            args = parser().parse_args(['run', '--', 'placeholder'])
-            for key in ('cwd', 'lane', 'jobs', 'memory_gb', 'timeout', 'backend', 'image', 'resource_key', 'locks', 'min_free_gb', 'scratch_gb'):
-                if key in arguments:
-                    setattr(args, key, arguments[key])
-            from .locks import normalize
-            normalize(args.resource_key or 'default', args.locks)
-            args.lane = lane
-            args.jobs, args.memory_gb = jobs, memory
-            args.track_source = arguments.get('track_source', True)
-            from .source import normalize_inputs
-            args.input_files = normalize_inputs(root, arguments.get('input_files', []))
-            if batch_mode:
-                args.timeout=arguments.get('timeout',60)
-            from .protection import validate_job
-            validate_job(dict(config,protected_quick=config['protected_quick_requested']),lane,jobs,memory)
-            args.command = submitted_command
+                swarm_reader = SwarmStore(with_reader.root, read_only=True)
+                try:
+                    swarm_builds.validate_fix_spec(swarm_reader, swarm_spec)
+                finally:
+                    swarm_reader.close()
+        else:
+            root = Path(arguments['cwd']).expanduser()
+            if not root.is_absolute() or not root.is_dir():
+                raise ValueError('cwd must be an existing absolute directory')
+            from .execution_policy import check_cwd
+            check_cwd(root)
+            config = with_reader.config()
+            if name == 'buildr_watch_submit':
+                from . import external
+                definition = external.validate({key:value for key,value in arguments.items() if key!='request_key'}, config)
+            elif name == 'buildr_plan_submit':
+                definition = plans.validate(arguments['manifest'], root, config)
+            else:
+                batch_mode = name=='buildr_batch_submit'
+                if batch_mode:
+                    from .batch import command
+                    submitted_command=command(arguments['manifest'])
+                else:
+                    submitted_command=arguments['command']
+                if not submitted_command[0] or sum(len(x) for x in submitted_command) > (40000 if batch_mode else 32768):
+                    raise ValueError('Command must have an executable and at most 32 KiB of arguments')
+                lane = arguments.get('lane', 'quick')
+                jobs = arguments.get('jobs', 1 if batch_mode else config[lane+'_jobs'])
+                memory = arguments.get('memory_gb', 1 if batch_mode else 6 if lane == 'heavy' else 2)
+                if batch_mode:
+                    from .batch import validate, worker_slots
+                    worker_slots(validate(arguments['manifest']), jobs)
+                if jobs > config['cpu_slots'] or memory > config['memory_gb']:
+                    raise ValueError('Requested reservation exceeds the current machine budget')
+                if arguments.get('backend') == 'docker' and not arguments.get('image', config['docker_image']):
+                    raise ValueError('Docker jobs require an explicit/configured image')
+                args = parser().parse_args(['run', '--', 'placeholder'])
+                for key in ('cwd', 'lane', 'jobs', 'memory_gb', 'timeout', 'backend', 'image', 'resource_key', 'locks', 'min_free_gb', 'scratch_gb'):
+                    if key in arguments:
+                        setattr(args, key, arguments[key])
+                from .locks import normalize
+                normalize(args.resource_key or 'default', args.locks)
+                args.lane = lane
+                args.jobs, args.memory_gb = jobs, memory
+                args.track_source = arguments.get('track_source', True)
+                from .source import normalize_inputs
+                args.input_files = normalize_inputs(root, arguments.get('input_files', []))
+                if batch_mode:
+                    args.timeout=arguments.get('timeout',60)
+                from .protection import validate_job
+                validate_job(dict(config,protected_quick=config['protected_quick_requested']),lane,jobs,memory)
+                args.command = submitted_command
     finally:
         with_reader.close()
     store = Store()
@@ -141,6 +154,24 @@ def submit(name, arguments):
                     result['watch_id'] = external.create(store, definition)
                     record(store, key, 'in_flight', result)
                     external.spawn(store, result['watch_id'])
+                elif name in ('buildr_swarm_submit', 'buildr_swarm_fix'):
+                    from . import swarm_builds
+                    from .swarm_store import SwarmStore
+                    swarm_store = SwarmStore(store.root, read_only=False)
+                    try:
+                        swarm_spec = {k: v for k, v in arguments.items() if k != 'request_key'}
+                        if name == 'buildr_swarm_submit':
+                            swarm_id = swarm_builds.create_build_swarm(swarm_store, swarm_spec)
+                        else:
+                            swarm_id = swarm_builds.create_fix_swarm(swarm_store, swarm_spec)
+                        result['swarm_id'] = swarm_id
+                        result['mode'] = 'build' if name == 'buildr_swarm_submit' else 'fix'
+                        result['local_cpu_slots_reserved'] = 0
+                        # Persist swarm handle before spawning detached controller.
+                        record(store, key, 'in_flight', result)
+                        swarm_builds.spawn_controller(swarm_store, swarm_id)
+                    finally:
+                        swarm_store.close()
                 else:
                     result['plan_id'] = plans.create(store, definition)
                     # Save the handle before spawning, so a server crash cannot

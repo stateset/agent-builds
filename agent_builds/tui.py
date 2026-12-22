@@ -60,7 +60,7 @@ def paint(screen, y, x, text, attr=0):
         pass
 
 
-def compact_lines(rows, selected, plans, plan_index, view, config, height, width, watches=None, watch_index=0, health=None, health_offset=0, workbench=None, workbench_offset=0, queue_health=None, browser=None, tail_reader=None, details_view=None, detail_row=None, detail_error=None, history_view=None, history_repository=None, history_report=None, history_status="", inspection=None, history_error=None, plan_stages=None, plan_details=None):
+def compact_lines(rows, selected, plans, plan_index, view, config, height, width, watches=None, watch_index=0, health=None, health_offset=0, workbench=None, workbench_offset=0, queue_health=None, browser=None, tail_reader=None, details_view=None, detail_row=None, detail_error=None, history_view=None, history_repository=None, history_report=None, history_status="", inspection=None, history_error=None, plan_stages=None, plan_details=None, swarms=None, swarm_index=0):
     """A monitor for narrow split panes; editing actions need the full view."""
     lines = ['BUILDR ' + __version__ + (' PAUSED' if config['paused'] else '')]
     if height < 8 or width < 20:
@@ -109,6 +109,16 @@ def compact_lines(rows, selected, plans, plan_index, view, config, height, width
             page=widget.display_page(inspection['scope'],inspection['report'],max(1,width-1),room,inspection['error'])
         title=('WHY ' if view==14 else 'WORK ')+inspection['job']['id'] if view in (12,14) and inspection['job'] else VIEWS[view].name.upper()+' '+widget.position()
         lines += [title,widget.status_label(inspection['status'])]+page
+    elif view == 16:
+        swarms = swarms or []
+        lines += [browser.get('tool_heading') if browser and browser.get('tool_heading') else 'SWARMS | {} shown'.format(len(swarms))]
+        if swarms:
+            row = swarms[min(swarm_index, len(swarms) - 1)]
+            lines += [row['id'] + ' ' + row['state'], row['name'], '0 local CPU/RAM slots']
+            for w in row.get('workers') or []:
+                lines += ['{} {}'.format(w['worker_id'], w['state'])]
+        else:
+            lines += ['No cloud swarms']
     elif view == 10:
         watches=watches or []
         lines+=[browser.get('tool_heading') if browser and browser.get('tool_heading') else 'EXTERNAL | {} shown'.format(len(watches))]
@@ -298,6 +308,7 @@ def main(screen, cwd):
     group_id = None
     group_offset = 0
     watch_rows, watch_index, watch_id, watch_offset = [], 0, None, 0
+    swarm_rows, swarm_index, swarm_id, swarm_offset = [], 0, None, 0
     try:
         while True:
             children = [child for child in children if child.poll() is None]
@@ -370,13 +381,18 @@ def main(screen, cwd):
             if kind:
                 scope=(inspection_row['id'] if inspection_row else None,workbench_candidate) if kind=='workbench' else 'global' if kind=='health' else inspection_row['id'] if inspection_row else None
                 inspection=dict(widget=inspection_views[view],scope=scope,report=inspection_data,status=inspection_status,error=inspection_error,job=inspection_row)
-            tool_kind={2:'announcements',5:'workers',7:'plans',8:'advisor',9:'groups',10:'watches'}.get(view)
+            tool_kind={2:'announcements',5:'workers',7:'plans',8:'advisor',9:'groups',10:'watches',16:'swarms'}.get(view)
             tool_read.label=tool_kind or 'tool report'
             tool_read.interval=2 if view==8 else 1
             tool_key=(tool_kind,None) if tool_kind and readable and browser_report is not None and (not VIEWS[view].full or full_view) else None
             tool_data=poll_read(tool_read,tool_key,time.monotonic())
             tool_status=tool_read.status(time.monotonic())
-            if view==7:
+            if view==16:
+                swarm_rows=tool_data if tool_data is not None else []
+                swarm_index=next((i for i,row in enumerate(swarm_rows) if row['id']==swarm_id),min(swarm_index,max(0,len(swarm_rows)-1)))
+                if tool_data is not None:
+                    swarm_id=swarm_rows[swarm_index]['id'] if swarm_rows else None
+            elif view==7:
                 plan_rows=plan_filter.get(tool_data)
                 plan_index=next((i for i,p in enumerate(plan_rows) if p['id']==plan_id),min(plan_index,max(0,len(plan_rows)-1)))
                 if tool_data is not None:
@@ -474,14 +490,15 @@ def main(screen, cwd):
                     draw(screen,index+3,0,line,curses.A_REVERSE if match==2 else curses.color_pair(3) if match else 0)
                 draw(screen,height-1,0,view_footer(13,width))
             elif compact:
-                browser=dict(mode=browser_mode,query=browser_query,loaded=len(loaded_rows),order=browser_order,expanded=jobs_expanded,repository=browser_repository,follow=follow_head,initialized=browser_report['initialized'],queue_error=browser_stale,queue_age=browser_read.status(time.monotonic()),summary_status=summary_read.status(time.monotonic()),summary_error=summary_stale,tool_status=tool_status if view in (7,10) and (tool_data is None or tool_read.error) else '',tool_heading=tool_read.status(time.monotonic(),short_label='PLANS' if view==7 else 'EXTERNAL') if view in (7,10) else '')
+                short_tool_label = 'PLANS' if view == 7 else 'SWARMS' if view == 16 else 'EXTERNAL'
+                browser=dict(mode=browser_mode,query=browser_query,loaded=len(loaded_rows),order=browser_order,expanded=jobs_expanded,repository=browser_repository,follow=follow_head,initialized=browser_report['initialized'],queue_error=browser_stale,queue_age=browser_read.status(time.monotonic()),summary_status=summary_read.status(time.monotonic()),summary_error=summary_stale,tool_status=tool_status if view in (7,10,16) and (tool_data is None or tool_read.error) else '',tool_heading=tool_read.status(time.monotonic(),short_label=short_tool_label) if view in (7,10,16) else '')
                 if view==7 and plan_filter.query:
                     browser['tool_heading']=plan_filter.label(browser['tool_heading'],tool_data,compact=True)
                     if not plan_rows:
                         browser['plan_empty']=plan_filter.empty(tool_data,tool_read.error)
                 if submission_rows:
                     browser['submission_notice']=compact_notice(submission_rows[-1])
-                for index, line in enumerate(compact_lines(rows, selected, plan_rows, plan_index, view, config, height, width, watch_rows, watch_index, None,0,workbench_result,0,queue_health_result,browser,read_tail,details_view,detail_row,detail_read.error or (detail_read.status(time.monotonic()) if inspection_row else None),history_view,history_repository,history_report,history_status,inspection,history_error=history_read.error,plan_stages=plan_stages,plan_details=plan_details)):
+                for index, line in enumerate(compact_lines(rows, selected, plan_rows, plan_index, view, config, height, width, watch_rows, watch_index, None,0,workbench_result,0,queue_health_result,browser,read_tail,details_view,detail_row,detail_read.error or (detail_read.status(time.monotonic()) if inspection_row else None),history_view,history_repository,history_report,history_status,inspection,history_error=history_read.error,plan_stages=plan_stages,plan_details=plan_details,swarms=swarm_rows,swarm_index=swarm_index)):
                     draw(screen, index, 0, line)
             else:
                 context = ' | Herdr ' + os.environ.get('HERDR_PANE_ID', '') if os.environ.get('HERDR_ENV') == '1' else ''
@@ -615,6 +632,18 @@ def main(screen, cwd):
                     group_offset=min(max(0,group_offset),max(0,len(lines)-visible))
                     for index,line in enumerate(lines[group_offset:group_offset+visible]):
                         draw(screen,log_top+1+index,0,line)
+                elif view == 16:
+                    from .swarm_builds import format_swarm_lines
+                    draw(screen, log_top - 1, 0, 'CLOUD RUST SWARMS | 0 local CPU/RAM slots reserved | j/k swarm | PgUp/Dn scroll', curses.A_BOLD)
+                    draw(screen, log_top, 0, tool_status)
+                    lines = ['No cloud swarms yet. Use buildr swarm run or MCP buildr_swarm_submit.'] if tool_data is not None else []
+                    if swarm_rows:
+                        lines = format_swarm_lines(swarm_rows[swarm_index])
+                    lines = [part for line in lines for part in (textwrap.wrap(line, max(1, width - 1)) or [''])]
+                    visible = max(1, height - log_top - 4)
+                    swarm_offset = min(max(0, swarm_offset), max(0, len(lines) - visible))
+                    for index, line in enumerate(lines[swarm_offset:swarm_offset + visible]):
+                        draw(screen, log_top + 1 + index, 0, line)
                 elif view == 10:
                     from .external import lines as watch_lines
                     draw(screen,log_top-1,0,'EXTERNAL COMPLETION | idle watches hold no build reservations',curses.A_BOLD)
@@ -804,6 +833,45 @@ def main(screen, cwd):
                     query=prompt(screen,'Find loaded report (blank clears)',widget.query)
                     if query is not None:
                         widget.search(query)
+                continue
+            if view==16:
+                if key in (ord('j'),curses.KEY_DOWN):
+                    swarm_index=min(swarm_index+1,max(0,len(swarm_rows)-1))
+                    swarm_id=swarm_rows[swarm_index]['id'] if swarm_rows else None
+                    swarm_offset=0
+                elif key in (ord('k'),curses.KEY_UP):
+                    swarm_index=max(0,swarm_index-1)
+                    swarm_id=swarm_rows[swarm_index]['id'] if swarm_rows else None
+                    swarm_offset=0
+                elif key in (curses.KEY_NPAGE,curses.KEY_PPAGE):
+                    swarm_offset=max(0,swarm_offset+max(1,display_height-10)*(1 if key==curses.KEY_NPAGE else -1))
+                elif key==curses.KEY_HOME:
+                    swarm_offset=0
+                elif key==curses.KEY_END:
+                    swarm_offset=100000
+                elif key==ord('v'):
+                    view=0
+                elif not compact and swarm_rows and key in (ord('c'),ord('r')):
+                    from . import swarm_builds
+                    from .swarm_store import SwarmStore
+                    handle=swarm_rows[swarm_index]['id']
+                    sw_store=None
+                    try:
+                        if key==ord('c'):
+                            if prompt(screen,'Cancel cloud swarm {}? type yes'.format(handle))=='yes':
+                                sw_store=SwarmStore(store.root,read_only=False)
+                                swarm_builds.cancel_swarm(sw_store,handle)
+                                message='Cloud swarm cancellation requested: '+handle
+                        else:
+                            sw_store=SwarmStore(store.root,read_only=False)
+                            swarm_builds.reconcile_swarm(sw_store,handle)
+                            message='Cloud swarm reconciled: '+handle
+                        tool_read.next_read=0
+                    except (ValueError,OSError,sqlite3.Error,RuntimeError) as error:
+                        message='Swarm action failed: '+str(error)
+                    finally:
+                        if sw_store is not None:
+                            sw_store.close()
                 continue
             if view==15:
                 if key in (9,curses.KEY_BTAB) and height>=8 and width>=20:
