@@ -272,6 +272,15 @@ class SandboxClientTests(unittest.TestCase):
             active_b = client.list_sandboxes_by_session(sid_b, active_only=True)
             self.assertEqual([s["sandbox_id"] for s in active_b], [sb3])
 
+    def test_pool_overview_reads_warm_pool_status(self):
+        with MockSandboxServer() as srv:
+            client = SandboxClient(base_url=srv.url, api_key="sk-mock-stateset")
+            overview = client.pool_overview()
+            self.assertTrue(overview["enabled"])
+            self.assertEqual(overview["summary"]["ready"], 3)
+            self.assertEqual(len(overview["profiles"]), 2)
+            self.assertEqual(overview["metrics"]["totalHits"], 7)
+
 
 if __name__ == "__main__":
     unittest.main()

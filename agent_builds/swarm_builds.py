@@ -27,6 +27,7 @@ from .execution_policy import check_cwd
 from .rust_workspace import (
     VALID_ACTIONS,
     VALID_SHARD_MODES,
+    VALID_TEST_RUNNERS,
     discover_workspace,
     pack_git_delta,
     pack_workspace_archive,
@@ -71,6 +72,7 @@ DEFAULT_FIX_ATTEMPTS = 2
 
 VALID_CACHE_MODES = ("auto", "snapshot", "repo_cache", "none")
 VALID_SYNC_MODES = ("auto", "delta", "archive")
+VALID_SCCACHE_MODES = ("off", "auto", "on")
 VALID_FIX_PROVIDERS = ("agy", "claude-code", "codex", "gemini-cli", "opencode")
 VALID_ISOLATION = ("container", "gvisor", "microvm", "kata")
 
@@ -191,6 +193,14 @@ def validate_build_spec(spec):
     sync_mode = str(spec.get("sync_mode") or "auto")
     if sync_mode not in VALID_SYNC_MODES:
         raise ValueError("sync_mode must be one of: " + ", ".join(VALID_SYNC_MODES))
+    test_runner = str(spec.get("test_runner") or "cargo")
+    if test_runner not in VALID_TEST_RUNNERS:
+        raise ValueError(
+            "test_runner must be one of: " + ", ".join(VALID_TEST_RUNNERS)
+        )
+    sccache = str(spec.get("sccache") or "off")
+    if sccache not in VALID_SCCACHE_MODES:
+        raise ValueError("sccache must be one of: " + ", ".join(VALID_SCCACHE_MODES))
 
     resources = _validate_resource_fields(spec)
     packages = spec.get("packages")
@@ -252,6 +262,7 @@ def validate_build_spec(spec):
         custom_workers=spec.get("workers"),
         artifacts=artifacts,
         timeout_seconds=resources["timeout_seconds"],
+        test_runner=test_runner,
     )
     name = str(spec.get("name") or "rust-{}-{}".format(action, root.name)).strip()[:128]
     if not name:
@@ -269,6 +280,8 @@ def validate_build_spec(spec):
         action=plan["action"],
         shard_by=plan["shard_by"],
         release=bool(spec.get("release", False)),
+        test_runner=test_runner,
+        sccache=sccache,
         cache_mode=cache_mode,
         sync_mode=sync_mode,
         warm_cache=bool(spec.get("warm_cache", cache_mode != "none")),
@@ -300,6 +313,8 @@ def plan_swarm(spec):
         action=validated["action"],
         shard_by=validated["shard_by"],
         release=validated["release"],
+        test_runner=validated["test_runner"],
+        sccache=validated["sccache"],
         cache_mode=validated["cache_mode"],
         sync_mode=validated["sync_mode"],
         workspace=dict(
@@ -646,10 +661,55 @@ def _parse_detected_toolchain(stdout):
     return None
 
 
+def _parse_detected_tools(stdout):
+    has_nextest = False
+    has_sccache = False
+    for line in str(stdout or "").splitlines():
+        clean = line.strip()
+        if clean == "BUILDR_HAS_NEXTEST=1":
+            has_nextest = True
+        elif clean == "BUILDR_HAS_SCCACHE=1":
+            has_sccache = True
+    return dict(has_nextest=has_nextest, has_sccache=has_sccache)
+
+
+def _effective_worker_command(worker, definition, sandbox_slot=None):
+    """Resolve worker argv, upgrading ``cargo test`` to ``cargo nextest run`` in auto mode."""
+    cmd = list(worker["command"])
+    runner_pref = definition.get("test_runner", "cargo")
+    sync_info = (sandbox_slot or {}).get("sync_info") or {}
+    if (
+        runner_pref == "auto"
+        and len(cmd) >= 2
+        and cmd[0] == "cargo"
+        and cmd[1] == "test"
+        and "--doc" not in cmd
+        and sync_info.get("has_nextest")
+    ):
+        return ["cargo", "nextest", "run"] + cmd[2:], "nextest"
+    if len(cmd) >= 2 and cmd[0] == "cargo" and cmd[1] == "nextest":
+        return cmd, "nextest"
+    if len(cmd) >= 2 and cmd[0] == "cargo" and cmd[1] == "test":
+        return cmd, "cargo"
+    return cmd, None
+
+
 def _effective_worker_env(definition, sandbox_slot=None):
-    """Build cargo env for a cloud worker, handling rust-toolchain.toml on RO root."""
+    """Build cargo env for a cloud worker, handling rust-toolchain.toml and sccache."""
     env = _base_cargo_env(definition)
     user_env = definition.get("env") or {}
+    sync_info = (sandbox_slot or {}).get("sync_info") or {}
+    sccache_mode = definition.get("sccache", "off")
+    use_sccache = (sccache_mode == "on") or (
+        sccache_mode == "auto" and bool(sync_info.get("has_sccache"))
+    )
+    if use_sccache:
+        if "RUSTC_WRAPPER" not in user_env:
+            env["RUSTC_WRAPPER"] = "sccache"
+        if "SCCACHE_DIR" not in user_env:
+            env["SCCACHE_DIR"] = "/workspace/.cache/sccache"
+        if "CARGO_INCREMENTAL" not in user_env:
+            env["CARGO_INCREMENTAL"] = "0"
     if "RUSTUP_TOOLCHAIN" in user_env or "RUSTUP_HOME" in user_env:
         return env
     channel = _detect_workspace_toolchain_channel(definition["cwd"])
@@ -659,9 +719,7 @@ def _effective_worker_env(definition, sandbox_slot=None):
     if "nightly" in lower or "beta" in lower:
         env["RUSTUP_HOME"] = "/workspace/.rustup"
     else:
-        detected = ((sandbox_slot or {}).get("sync_info") or {}).get(
-            "detected_toolchain"
-        )
+        detected = sync_info.get("detected_toolchain")
         if detected:
             env["RUSTUP_TOOLCHAIN"] = detected
     return env
@@ -692,6 +750,7 @@ def _sync_workspace_into_sandbox(
                     )
             uploaded = 0
             detected_tc = None
+            detected_tools = dict(has_nextest=False, has_sccache=False)
             if delta.get("archive_bytes"):
                 remote_tar = "/workspace/.buildr-sync/delta.tar.gz"
                 client.upload_bytes(sandbox_id, remote_tar, delta["archive_bytes"])
@@ -703,6 +762,8 @@ def _sync_workspace_into_sandbox(
                         "rm -f /workspace/.buildr-sync/delta.tar.gz",
                         'tc="$(ls -1 "${RUSTUP_HOME:-/home/sandbox/.rustup}/toolchains" 2>/dev/null | head -n 1 || true)"',
                         'if [ -n "$tc" ]; then echo "BUILDR_RUSTUP_TOOLCHAIN=$tc"; fi',
+                        'if command -v cargo-nextest >/dev/null 2>&1; then echo "BUILDR_HAS_NEXTEST=1"; fi',
+                        'if command -v sccache >/dev/null 2>&1; then echo "BUILDR_HAS_SCCACHE=1"; fi',
                     ]
                 )
                 res = client.execute(
@@ -720,6 +781,7 @@ def _sync_workspace_into_sandbox(
                         code="SYNC_EXTRACT_FAILED",
                     )
                 detected_tc = _parse_detected_toolchain(res.get("stdout"))
+                detected_tools = _parse_detected_tools(res.get("stdout"))
             return dict(
                 sync_mode="delta",
                 base_commit=base_commit,
@@ -727,6 +789,8 @@ def _sync_workspace_into_sandbox(
                 deleted_files=len(deleted),
                 uploaded_bytes=uploaded,
                 detected_toolchain=detected_tc,
+                has_nextest=detected_tools["has_nextest"],
+                has_sccache=detected_tools["has_sccache"],
             )
 
     # Full clean archive overlay (preserves /workspace/.cargo and /workspace/target!)
@@ -742,11 +806,13 @@ def _sync_workspace_into_sandbox(
     extract_script = "\n".join(
         [
             "set -euo pipefail",
-            "mkdir -p /workspace/.cargo /workspace/target",
+            "mkdir -p /workspace/.cargo /workspace/target /workspace/.cache/sccache",
             "tar -xzf /workspace/.buildr-sync/source.tar.gz -C /workspace",
             "rm -f /workspace/.buildr-sync/source.tar.gz",
             'tc="$(ls -1 "${RUSTUP_HOME:-/home/sandbox/.rustup}/toolchains" 2>/dev/null | head -n 1 || true)"',
             'if [ -n "$tc" ]; then echo "BUILDR_RUSTUP_TOOLCHAIN=$tc"; fi',
+            'if command -v cargo-nextest >/dev/null 2>&1; then echo "BUILDR_HAS_NEXTEST=1"; fi',
+            'if command -v sccache >/dev/null 2>&1; then echo "BUILDR_HAS_SCCACHE=1"; fi',
         ]
     )
     res = client.execute(
@@ -762,12 +828,15 @@ def _sync_workspace_into_sandbox(
             ),
             code="SYNC_EXTRACT_FAILED",
         )
+    detected_tools = _parse_detected_tools(res.get("stdout"))
     return dict(
         sync_mode="archive",
         base_commit=(packed.get("git") or {}).get("head"),
         file_count=packed["file_count"],
         uploaded_bytes=packed["compressed_bytes"],
         detected_toolchain=_parse_detected_toolchain(res.get("stdout")),
+        has_nextest=detected_tools["has_nextest"],
+        has_sccache=detected_tools["has_sccache"],
     )
 
 
@@ -1507,10 +1576,14 @@ def _run_one_build_worker(
 
     # 2. Launch supervised build process inside the cloud sandbox
     worker_env = _effective_worker_env(definition, sandbox_slot)
+    worker_cmd, test_runner_used = _effective_worker_command(
+        worker, definition, sandbox_slot
+    )
+    sccache_enabled = worker_env.get("RUSTC_WRAPPER") == "sccache"
     try:
         proc = client.start_process(
             sb_id,
-            worker["command"],
+            worker_cmd,
             working_dir="/workspace",
             env=worker_env,
             name="buildr-" + wid,
@@ -1755,6 +1828,8 @@ def _run_one_build_worker(
         exit_code=exit_code,
         sync_bytes=sync_bytes,
         sync_mode=sync_mode_used,
+        test_runner_used=test_runner_used,
+        sccache_enabled=sccache_enabled,
         artifacts=downloaded_artifacts,
     )
 
@@ -1785,6 +1860,8 @@ def _run_build_swarm_body(store, client, swarm_id, poll_interval=DEFAULT_POLL_IN
         all_artifacts: List[Dict[str, Any]] = []
         total_sync_bytes = 0
         sync_modes = set()
+        test_runners_used = set()
+        sccache_used = False
 
         for wave in dag["waves"]:
             if store.is_cancel_requested(swarm_id):
@@ -1852,6 +1929,10 @@ def _run_build_swarm_body(store, client, swarm_id, poll_interval=DEFAULT_POLL_IN
                         total_sync_bytes += int(res.get("sync_bytes", 0))
                         if res.get("sync_mode"):
                             sync_modes.add(res["sync_mode"])
+                        if res.get("test_runner_used"):
+                            test_runners_used.add(res["test_runner_used"])
+                        if res.get("sccache_enabled"):
+                            sccache_used = True
                         all_artifacts.extend(res.get("artifacts") or [])
                     except Exception as exc:
                         outcomes[wid] = "uncertain"
@@ -1892,6 +1973,10 @@ def _run_build_swarm_body(store, client, swarm_id, poll_interval=DEFAULT_POLL_IN
             sync_mode=",".join(sorted(sync_modes)) if sync_modes else "none",
             session_id=swarm_session_id(swarm_id),
         )
+        if test_runners_used:
+            accounting["test_runner_used"] = ",".join(sorted(test_runners_used))
+        if sccache_used:
+            accounting["sccache_enabled"] = True
         src = swarm.get("source") or {}
         if definition.get("track_source"):
             finished_src = capture_source(definition["cwd"])
@@ -2806,6 +2891,81 @@ def reconcile_swarm(store, swarm_id, client=None):
     return store.get_swarm(swarm_id)
 
 
+def read_cloud_pool_overview(base_url=None, api_key=None, timeout=5.0):
+    """Best-effort read-only snapshot of live StateSet Sandbox warm-pool status.
+
+    Returns ``None`` immediately when no API key is configured, and never
+    initializes or mutates any local or remote state.
+    """
+    try:
+        cfg = resolve_config(base_url=base_url, api_key=api_key, timeout=timeout)
+    except ValueError:
+        return None
+    if not cfg.get("api_key"):
+        return None
+    client = SandboxClient(
+        base_url=cfg["base_url"],
+        api_key=cfg["api_key"],
+        org_id=cfg["org_id"],
+        timeout=float(timeout),
+    )
+    try:
+        data = client.pool_overview(timeout=float(timeout))
+    except SandboxApiError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def format_pool_overview_lines(overview):
+    """Format a compact read-only warm-pool status summary for CLI doctor & TUI View 16."""
+    if not isinstance(overview, dict):
+        return []
+    enabled = overview.get("enabled")
+    if enabled is False:
+        return ["Cloud Warm Pool: disabled"]
+    summary = overview.get("summary") or {}
+    metrics = overview.get("metrics") or {}
+    profiles = overview.get("profiles") or []
+    ready = int(summary.get("ready", 0) or 0)
+    creating = int(summary.get("creating", 0) or 0)
+    claimed = int(summary.get("claimed", 0) or 0)
+    total = int(summary.get("total", 0) or 0)
+    hits = int(metrics.get("totalHits", 0) or 0)
+    misses = int(metrics.get("totalMisses", 0) or 0)
+    hit_rate = metrics.get("hitRate")
+    rate_note = ""
+    if hits or misses:
+        pct = (
+            float(hit_rate) * 100.0
+            if isinstance(hit_rate, (int, float)) and float(hit_rate) <= 1.0
+            else (
+                float(hit_rate)
+                if isinstance(hit_rate, (int, float))
+                else (100.0 * hits / max(1, hits + misses))
+            )
+        )
+        rate_note = " | hits={} misses={} ({:.0f}%)".format(hits, misses, pct)
+    lines = [
+        "Cloud Warm Pool: {} ready, {} creating, {} claimed ({} total across {} profiles){}".format(
+            ready, creating, claimed, total, len(profiles), rate_note
+        )
+    ]
+    if profiles:
+        parts = []
+        for p in profiles[:8]:
+            if not isinstance(p, dict):
+                continue
+            shape = "{}vCPU/{}".format(p.get("cpus", "?"), p.get("memory", "?"))
+            parts.append(
+                "{} {}/{}".format(
+                    shape, int(p.get("ready", 0) or 0), int(p.get("target", 0) or 0)
+                )
+            )
+        if parts:
+            lines.append("  Profiles (ready/target): " + ", ".join(parts))
+    return lines
+
+
 def doctor(cwd=None, base_url=None, api_key=None):
     """Explicit read-only preflight check for StateSet Sandbox connectivity & Cargo workspace."""
     cfg = resolve_config(base_url=base_url, api_key=api_key)
@@ -2815,6 +2975,7 @@ def doctor(cwd=None, base_url=None, api_key=None):
         org_id_configured=bool(cfg["org_id"]),
         controller_reachable=False,
         rust_template_available=None,
+        warm_pool=None,
         workspace=None,
         errors=[],
     )
@@ -2840,6 +3001,12 @@ def doctor(cwd=None, base_url=None, api_key=None):
             report["errors"].append(
                 "Rust template check failed ({}): {}".format(err.code, err.message)
             )
+        try:
+            overview = client.pool_overview(timeout=5.0)
+            if isinstance(overview, dict):
+                report["warm_pool"] = overview
+        except SandboxApiError:
+            report["warm_pool"] = None
 
     if cwd:
         try:
@@ -2902,6 +3069,13 @@ def format_swarm_lines(swarm):
         lines.append("Session ID: " + str(acc["session_id"]))
     if acc.get("cloud_image"):
         lines.append("Cloud Image: " + str(acc["cloud_image"]))
+    accel_parts = []
+    if acc.get("test_runner_used"):
+        accel_parts.append("test_runner=" + str(acc["test_runner_used"]))
+    if acc.get("sccache_enabled"):
+        accel_parts.append("sccache=enabled")
+    if accel_parts:
+        lines.append("Toolchain: " + " | ".join(accel_parts))
     if isinstance(acc.get("budget"), dict):
         b = acc["budget"]
         spent = b.get("spent_usd")

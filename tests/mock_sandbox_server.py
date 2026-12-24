@@ -42,6 +42,34 @@ class MockSandboxState:
         self.managed_swarms = {}  # swarm_id -> dict(...)
         self.requests = []  # list of (method, path)
         self.process_delay = 0.02
+        self.pool_overview = dict(
+            enabled=True,
+            leader=True,
+            summary=dict(total=4, ready=3, creating=1, claimed=0),
+            profiles=[
+                dict(
+                    cpus="2",
+                    memory="4Gi",
+                    isolation="gvisor",
+                    target=2,
+                    total=2,
+                    ready=1,
+                    creating=1,
+                    claimed=0,
+                ),
+                dict(
+                    cpus="4",
+                    memory="8Gi",
+                    isolation="gvisor",
+                    target=0,
+                    total=0,
+                    ready=0,
+                    creating=0,
+                    claimed=0,
+                ),
+            ],
+            metrics=dict(totalHits=7, totalMisses=3, claimConflicts=0, hitRate=0.7),
+        )
 
     def cleanup(self):
         self.temp.cleanup()
@@ -390,6 +418,11 @@ def _make_handler(state):
                         ),
                     ),
                 )
+
+            if path == "/api/v1/pool/overview":
+                if state.pool_overview is None:
+                    return self._send_error(404, "NOT_FOUND", "Warm pool overview disabled")
+                return self._send_json(200, state.pool_overview)
 
             if path == "/api/v1/sandboxes":
                 limit = max(1, min(100, int((qs.get("limit") or ["20"])[0])))

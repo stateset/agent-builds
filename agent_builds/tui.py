@@ -283,6 +283,7 @@ def main(screen, cwd):
     details_view = DetailsView()
     process_read=SnapshotRead(lambda key: sampler.sample(),interval=1,submit=submit_read,label='processes')
     tool_read=SnapshotRead(lambda key: read_tool(store.root,key),interval=1,submit=submit_read,label='tool report')
+    swarm_pool_read=SnapshotRead(lambda key: read_tool(store.root,key),interval=15,submit=submit_read,label='cloud warm pool')
     history_read = HistoryRead(
         lambda repository: inspect_history(store.root, repository)
     )
@@ -309,6 +310,7 @@ def main(screen, cwd):
     group_offset = 0
     watch_rows, watch_index, watch_id, watch_offset = [], 0, None, 0
     swarm_rows, swarm_index, swarm_id, swarm_offset = [], 0, None, 0
+    swarm_pool = None
     try:
         while True:
             children = [child for child in children if child.poll() is None]
@@ -392,6 +394,7 @@ def main(screen, cwd):
                 swarm_index=next((i for i,row in enumerate(swarm_rows) if row['id']==swarm_id),min(swarm_index,max(0,len(swarm_rows)-1)))
                 if tool_data is not None:
                     swarm_id=swarm_rows[swarm_index]['id'] if swarm_rows else None
+                swarm_pool=poll_read(swarm_pool_read,('swarm_pool',None) if readable and browser_report is not None and full_view else None,time.monotonic())
             elif view==7:
                 plan_rows=plan_filter.get(tool_data)
                 plan_index=next((i for i,p in enumerate(plan_rows) if p['id']==plan_id),min(plan_index,max(0,len(plan_rows)-1)))
@@ -633,12 +636,19 @@ def main(screen, cwd):
                     for index,line in enumerate(lines[group_offset:group_offset+visible]):
                         draw(screen,log_top+1+index,0,line)
                 elif view == 16:
-                    from .swarm_builds import format_swarm_lines
+                    from .swarm_builds import format_pool_overview_lines, format_swarm_lines
                     draw(screen, log_top - 1, 0, 'CLOUD RUST SWARMS | 0 local CPU/RAM slots reserved | j/k swarm | PgUp/Dn scroll', curses.A_BOLD)
                     draw(screen, log_top, 0, tool_status)
-                    lines = ['No cloud swarms yet. Use buildr swarm run or MCP buildr_swarm_submit.'] if tool_data is not None else []
+                    pool_lines = format_pool_overview_lines(swarm_pool)
+                    lines = list(pool_lines)
                     if swarm_rows:
-                        lines = format_swarm_lines(swarm_rows[swarm_index])
+                        if lines:
+                            lines.append('')
+                        lines.extend(format_swarm_lines(swarm_rows[swarm_index]))
+                    elif tool_data is not None:
+                        if lines:
+                            lines.append('')
+                        lines.append('No cloud swarms yet. Use buildr swarm run or MCP buildr_swarm_submit.')
                     lines = [part for line in lines for part in (textwrap.wrap(line, max(1, width - 1)) or [''])]
                     visible = max(1, height - log_top - 4)
                     swarm_offset = min(max(0, swarm_offset), max(0, len(lines) - visible))

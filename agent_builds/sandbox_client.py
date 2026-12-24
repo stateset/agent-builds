@@ -495,6 +495,9 @@ class SandboxClient:
             "GET", "/templates/" + urllib.parse.quote(str(template_id), safe="")
         )
 
+    def pool_overview(self, timeout=10.0):
+        return self.request_json("GET", "/pool/overview", timeout=float(timeout))
+
     # ------------------------------------------------------------------
     # Sandboxes
     # ------------------------------------------------------------------

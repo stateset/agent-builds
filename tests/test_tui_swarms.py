@@ -122,6 +122,28 @@ class TUISwarmViewTests(unittest.TestCase):
         self.assertIn("Orphaned cloud sandboxes stopped: 1", rendered)
         self.assertIn("Provisioned 1/2 ephemeral workers", rendered)
 
+    def test_pool_overview_lines_render_live_and_empty_states(self):
+        self.assertEqual(swarm_builds.format_pool_overview_lines(None), [])
+        self.assertEqual(
+            swarm_builds.format_pool_overview_lines({"enabled": False}),
+            ["Cloud Warm Pool: disabled"],
+        )
+        lines = swarm_builds.format_pool_overview_lines(
+            dict(
+                enabled=True,
+                summary=dict(total=3, ready=3, creating=0, claimed=0),
+                profiles=[
+                    dict(cpus="2", memory="4Gi", ready=1, target=2),
+                    dict(cpus="4", memory="8Gi", ready=0, target=0),
+                ],
+                metrics=dict(totalHits=4, totalMisses=1, hitRate=0.8),
+            )
+        )
+        joined = "\n".join(lines)
+        self.assertIn("3 ready, 0 creating, 0 claimed (3 total across 2 profiles)", joined)
+        self.assertIn("hits=4 misses=1 (80%)", joined)
+        self.assertIn("2vCPU/4Gi 1/2, 4vCPU/8Gi 0/0", joined)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -350,6 +350,61 @@ class RustWorkspaceTests(unittest.TestCase):
             self.assertEqual(delta["changed_files"], ["docs/keep.md", "src/lib.rs"])
             self.assertEqual(delta["deleted_files"], [])
 
+    def test_nextest_planning_and_diagnostics_parsing(self):
+        self._make_workspace()
+        root = self.root
+
+        plan = rw.plan_rust_swarm(
+            root, action="test", max_workers=2, test_runner="nextest"
+        )
+        self.assertEqual(plan["test_runner"], "nextest")
+        for w in plan["dag"]["workers"]:
+            self.assertEqual(w["command"][:3], ["cargo", "nextest", "run"])
+            self.assertIn("cargo nextest run", w["name"])
+
+        # --doc falls back to cargo test since cargo-nextest does not run doctests
+        doc_plan = rw.plan_rust_swarm(
+            root,
+            action="test",
+            max_workers=1,
+            cargo_args=["--doc"],
+            test_runner="nextest",
+        )
+        self.assertEqual(
+            doc_plan["dag"]["workers"][0]["command"][:2], ["cargo", "test"]
+        )
+
+        # verify action uses nextest for test workers while keeping clippy unchanged
+        vplan = rw.plan_rust_swarm(
+            root, action="verify", max_workers=4, test_runner="nextest"
+        )
+        by_id = {w["id"]: w for w in vplan["dag"]["workers"]}
+        self.assertEqual(by_id["cargo-clippy"]["command"][:2], ["cargo", "clippy"])
+        test_workers = [w for wid, w in by_id.items() if wid != "cargo-clippy"]
+        self.assertTrue(test_workers)
+        for w in test_workers:
+            self.assertEqual(w["command"][:3], ["cargo", "nextest", "run"])
+
+        with self.assertRaises(ValueError):
+            rw.plan_rust_swarm(root, action="test", test_runner="bogus")
+
+        nx_log = (
+            "    Starting 12 tests across 2 binaries\n"
+            "        PASS [   0.004s] (1/12) core::math add_ok\n"
+            "        FAIL [   0.012s] (2/12) core::math divide_zero\n"
+            "     TIMEOUT [   5.001s] app::cli hang_case\n"
+            "------------\n"
+            "     Summary [   5.120s] 12 tests run: 10 passed (1 flaky), 1 failed, 1 timed out, 2 skipped\n"
+        )
+        diag = rw.parse_rust_diagnostics(nx_log)
+        self.assertEqual(diag["passed_tests"], 10)
+        self.assertEqual(diag["failed_test_count"], 2)
+        self.assertEqual(diag["ignored_tests"], 2)
+        self.assertEqual(
+            diag["failed_tests"], ["core::math divide_zero", "app::cli hang_case"]
+        )
+        self.assertIn("10 passed, 2 failed, 2 ignored", diag["summary"])
+
 
 if __name__ == "__main__":
     unittest.main()

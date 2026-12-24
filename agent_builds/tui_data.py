@@ -142,6 +142,7 @@ def tool(root, key):
         "watches",
         "advisor",
         "swarms",
+        "swarm_pool",
     ):
         raise ValueError("Unknown tool read: " + str(kind))
     if kind == "swarms":
@@ -153,6 +154,10 @@ def tool(root, key):
                 return sw_store.list_swarms(limit=20)
         finally:
             sw_store.close()
+    if kind == "swarm_pool":
+        from .swarm_builds import read_cloud_pool_overview
+
+        return read_cloud_pool_overview()
     with _reader(root) as reader:
         if kind == "advisor":
             from .advice import report
