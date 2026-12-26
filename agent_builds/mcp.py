@@ -100,6 +100,8 @@ SWARM_PLAN_PROPS = dict(
     image=string(256),
     cache_mode=dict(type='string', enum=['auto', 'snapshot', 'repo_cache', 'none'], default='auto'),
     sync_mode=dict(type='string', enum=['auto', 'delta', 'archive'], default='auto'),
+    test_runner=dict(type='string', enum=['cargo', 'nextest', 'auto'], default='cargo'),
+    sccache=dict(type='string', enum=['off', 'auto', 'on'], default='off'),
     region=string(64),
     isolation=dict(type='string', enum=['container', 'gvisor', 'microvm', 'kata']),
     env=SWARM_ENV,

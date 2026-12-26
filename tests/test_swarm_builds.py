@@ -1027,6 +1027,126 @@ class CloudRustSwarmTests(unittest.TestCase):
             finally:
                 store.close()
 
+    def test_auto_nextest_and_sccache_detection_and_opt_out(self):
+        captured = []
+
+        def cargo_handler(ws, cmd, env):
+            captured.append((list(cmd), dict(env)))
+            out = (
+                "        PASS [   0.005s] core::lib works\n"
+                "     Summary [   0.010s] 1 tests run: 1 passed, 0 skipped\n"
+                if cmd[:2] == ["cargo", "nextest"]
+                else "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n"
+            )
+            return 0, out, ""
+
+        with MockSandboxServer(
+            enable_snapshots=False,
+            enable_repo_caches=False,
+            cargo_handler=cargo_handler,
+        ) as srv:
+            client = SandboxClient(base_url=srv.url, api_key="sk-mock-stateset")
+            orig_execute = client.execute
+
+            def execute_with_tools(sb_id, command, **kwargs):
+                res = orig_execute(sb_id, command, **kwargs)
+                res["stdout"] = (
+                    (res.get("stdout") or "")
+                    + "\nBUILDR_HAS_NEXTEST=1\nBUILDR_HAS_SCCACHE=1\n"
+                )
+                return res
+
+            client.execute = execute_with_tools
+            store = SwarmStore(self.state_dir)
+            try:
+                # 1. auto nextest + auto sccache upgrades test runner & sets sccache env
+                sw1 = swarm_builds.create_build_swarm(
+                    store,
+                    dict(
+                        cwd=str(self.repo),
+                        action="test",
+                        packages=["core"],
+                        cache_mode="none",
+                        test_runner="auto",
+                        sccache="auto",
+                    ),
+                )
+                swarm_builds.control(
+                    sw1, client=client, poll_interval=0.02, state_root=self.state_dir
+                )
+                row1 = store.get_swarm(sw1)
+                self.assertEqual(row1["state"], "succeeded")
+                self.assertEqual(captured[-1][0][:3], ["cargo", "nextest", "run"])
+                self.assertEqual(captured[-1][1].get("RUSTC_WRAPPER"), "sccache")
+                self.assertEqual(
+                    captured[-1][1].get("SCCACHE_DIR"), "/workspace/.cache/sccache"
+                )
+                self.assertEqual(captured[-1][1].get("CARGO_INCREMENTAL"), "0")
+                self.assertEqual(row1["accounting"].get("test_runner_used"), "nextest")
+                self.assertTrue(row1["accounting"].get("sccache_enabled"))
+                rendered = "\n".join(swarm_builds.format_swarm_lines(row1))
+                self.assertIn("Toolchain: test_runner=nextest | sccache=enabled", rendered)
+
+                # 2. explicit cargo + sccache=off keeps cargo test and omits RUSTC_WRAPPER
+                sw2 = swarm_builds.create_build_swarm(
+                    store,
+                    dict(
+                        cwd=str(self.repo),
+                        action="test",
+                        packages=["core"],
+                        cache_mode="none",
+                        test_runner="cargo",
+                        sccache="off",
+                    ),
+                )
+                swarm_builds.control(
+                    sw2, client=client, poll_interval=0.02, state_root=self.state_dir
+                )
+                row2 = store.get_swarm(sw2)
+                self.assertEqual(row2["state"], "succeeded")
+                self.assertEqual(captured[-1][0][:2], ["cargo", "test"])
+                self.assertNotIn("RUSTC_WRAPPER", captured[-1][1])
+                self.assertEqual(captured[-1][1].get("CARGO_INCREMENTAL"), "1")
+                self.assertFalse(row2["accounting"].get("sccache_enabled", False))
+            finally:
+                store.close()
+
+    def test_doctor_and_tui_pool_overview_are_read_only_and_graceful(self):
+        from agent_builds import tui_data
+        from unittest import mock
+
+        with MockSandboxServer() as srv:
+            report = swarm_builds.doctor(
+                cwd=str(self.repo), base_url=srv.url, api_key="sk-mock-stateset"
+            )
+            self.assertEqual(report["errors"], [])
+            self.assertIsInstance(report["warm_pool"], dict)
+            lines = swarm_builds.format_pool_overview_lines(report["warm_pool"])
+            self.assertTrue(any("3 ready, 1 creating" in line for line in lines))
+            self.assertTrue(any("hits=7 misses=3 (70%)" in line for line in lines))
+            self.assertTrue(any("2vCPU/4Gi 1/2" in line for line in lines))
+
+            # Older controller without /pool/overview stays non-fatal in doctor
+            srv.state.pool_overview = None
+            report_404 = swarm_builds.doctor(
+                cwd=str(self.repo), base_url=srv.url, api_key="sk-mock-stateset"
+            )
+            self.assertEqual(report_404["errors"], [])
+            self.assertIsNone(report_404["warm_pool"])
+
+        # Disabled warm pool formats cleanly
+        self.assertEqual(
+            swarm_builds.format_pool_overview_lines({"enabled": False}),
+            ["Cloud Warm Pool: disabled"],
+        )
+
+        # Unauthenticated TUI swarm_pool read returns None without touching filesystem state
+        missing_root = Path(self.temp.name) / "uninitialized-state"
+        with mock.patch.dict(os.environ, {"STATESET_API_KEY": ""}, clear=False):
+            result = tui_data.tool(missing_root, ("swarm_pool", None))
+        self.assertIsNone(result)
+        self.assertFalse(missing_root.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

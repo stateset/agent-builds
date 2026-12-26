@@ -312,6 +312,30 @@ class SwarmMCPAndCLITests(unittest.TestCase):
         doc = json.loads(doc_res.stdout)
         self.assertTrue(doc["controller_reachable"])
         self.assertTrue(doc["rust_template_available"])
+        self.assertTrue(doc["warm_pool"]["enabled"])
+
+        doc_text = run_cli("swarm", "doctor", "--cwd", str(self.repo))
+        self.assertEqual(doc_text.returncode, 0, doc_text.stderr)
+        self.assertIn("Cloud Warm Pool:", doc_text.stdout)
+
+        plan_nx = run_cli(
+            "swarm",
+            "plan",
+            "--cwd",
+            str(self.repo),
+            "--action",
+            "test",
+            "--test-runner",
+            "nextest",
+            "--sccache",
+            "on",
+            "--json",
+        )
+        self.assertEqual(plan_nx.returncode, 0, plan_nx.stderr)
+        planned = json.loads(plan_nx.stdout)
+        self.assertEqual(planned["test_runner"], "nextest")
+        self.assertEqual(planned["sccache"], "on")
+        self.assertEqual(planned["workers"][0]["command"][:3], ["cargo", "nextest", "run"])
 
         run_res = run_cli(
             "swarm",
@@ -347,6 +371,12 @@ class SwarmMCPAndCLITests(unittest.TestCase):
         self.assertEqual(swarm_cli._VALID_SHARD_MODES, rust_workspace.VALID_SHARD_MODES)
         self.assertEqual(swarm_cli._VALID_CACHE_MODES, swarm_builds.VALID_CACHE_MODES)
         self.assertEqual(swarm_cli._VALID_SYNC_MODES, swarm_builds.VALID_SYNC_MODES)
+        self.assertEqual(
+            swarm_cli._VALID_TEST_RUNNERS, rust_workspace.VALID_TEST_RUNNERS
+        )
+        self.assertEqual(
+            swarm_cli._VALID_SCCACHE_MODES, swarm_builds.VALID_SCCACHE_MODES
+        )
         self.assertEqual(
             swarm_cli._VALID_FIX_PROVIDERS, swarm_builds.VALID_FIX_PROVIDERS
         )

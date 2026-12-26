@@ -37,6 +37,11 @@ Sandbox cloud pods while keeping local workstation CPU/RAM reservations at **0**
    - `cache_mode`: `"auto"` (default) uses warm repo/snapshot caches when
      available and falls back to ephemeral pods cleanly; use `"none"` to skip
      seed snapshot checks and launch all ephemeral workers immediately.
+   - `test_runner`: `"cargo"` (default), `"nextest"`, or `"auto"` (automatically
+     upgrades `cargo test` to `cargo nextest run` when `cargo-nextest` is
+     installed in the cloud pod; doctests always use `cargo test`).
+   - `sccache`: `"off"` (default), `"auto"` (enables `RUSTC_WRAPPER=sccache`
+     with `/workspace/.cache/sccache` when installed in the pod), or `"on"`.
    - Never create a new `request_key` to retry an uncertain submission; inspect
      the existing key with `buildr_submission` or reconcile the swarm handle
      with `buildr_swarm_reconcile`.
@@ -61,7 +66,7 @@ Sandbox cloud pods while keeping local workstation CPU/RAM reservations at **0**
 
 ```sh
 buildr swarm doctor --cwd /abs/path/to/rust-repo
-buildr swarm plan --cwd /abs/path/to/rust-repo --action verify --max-workers 4
-buildr swarm run --cwd /abs/path/to/rust-repo --action test --max-workers 4 --cpus 4 --memory 8Gi
+buildr swarm plan --cwd /abs/path/to/rust-repo --action verify --max-workers 4 --test-runner auto --sccache auto
+buildr swarm run --cwd /abs/path/to/rust-repo --action test --max-workers 4 --cpus 4 --memory 8Gi --test-runner auto
 buildr swarm logs SWARM_ID --follow
 ```

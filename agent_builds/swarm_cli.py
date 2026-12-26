@@ -14,6 +14,8 @@ _VALID_ACTIONS = ("check", "clippy", "test", "build", "verify", "custom")
 _VALID_SHARD_MODES = ("auto", "package", "action", "single")
 _VALID_CACHE_MODES = ("auto", "snapshot", "repo_cache", "none")
 _VALID_SYNC_MODES = ("auto", "delta", "archive")
+_VALID_TEST_RUNNERS = ("cargo", "nextest", "auto")
+_VALID_SCCACHE_MODES = ("off", "auto", "on")
 _VALID_FIX_PROVIDERS = ("agy", "claude-code", "codex", "gemini-cli", "opencode")
 _VALID_ISOLATION = ("container", "gvisor", "microvm", "kata")
 _DEFAULT_CPUS = "4"
@@ -259,6 +261,20 @@ def _add_build_options(cmd):
     cmd.add_argument(
         "--sync", dest="sync_mode", choices=list(_VALID_SYNC_MODES), default="auto"
     )
+    cmd.add_argument(
+        "--test-runner",
+        dest="test_runner",
+        choices=list(_VALID_TEST_RUNNERS),
+        default="cargo",
+        help="Rust test runner: cargo (default), nextest, or auto (uses cargo-nextest when installed in the cloud pod)",
+    )
+    cmd.add_argument(
+        "--sccache",
+        dest="sccache",
+        choices=list(_VALID_SCCACHE_MODES),
+        default="off",
+        help="Rust sccache wrapper: off (default), auto (enable when present in pod), or on",
+    )
 
 
 def _build_spec_from_args(args):
@@ -276,6 +292,8 @@ def _build_spec_from_args(args):
         template=args.template,
         cache_mode=args.cache_mode,
         sync_mode=args.sync_mode,
+        test_runner=args.test_runner,
+        sccache=args.sccache,
     )
     if args.packages:
         spec["packages"] = list(args.packages)
@@ -384,6 +402,10 @@ def _dispatch_swarm(args):
                     "Rust template available: "
                     + ("yes" if result["rust_template_available"] else "no")
                 )
+            for line in swarm_builds.format_pool_overview_lines(
+                result.get("warm_pool")
+            ):
+                print(line)
             if result.get("workspace"):
                 ws = result["workspace"]
                 print(

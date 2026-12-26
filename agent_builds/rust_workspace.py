@@ -27,6 +27,7 @@ SKIP_DIRS = frozenset(
 WORKER_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 VALID_ACTIONS = ("check", "clippy", "test", "build", "verify", "custom")
 VALID_SHARD_MODES = ("auto", "package", "action", "single")
+VALID_TEST_RUNNERS = ("cargo", "nextest", "auto")
 
 _SSH_REMOTE_RE = re.compile(r"^git@([A-Za-z0-9._-]+):([^/\s]+/.+?)(?:\.git)?$")
 _HTTPS_REMOTE_RE = re.compile(
@@ -39,6 +40,15 @@ _TEST_FAILED_RE = re.compile(r"^test\s+(.+?)\s+\.\.\.\s+FAILED\s*$")
 _TEST_RESULT_RE = re.compile(
     r"^test result:\s+(ok|FAILED)\.\s+(\d+)\s+passed;\s+(\d+)\s+failed;\s+(\d+)\s+ignored;"
 )
+_NEXTEST_FAIL_RE = re.compile(
+    r"^(?:FAIL|TIMEOUT|LEAK)\s+\[[^\]]+\]\s+(?:\(\d+/\d+\)\s+)?(.+?)\s*$"
+)
+_NEXTEST_SUMMARY_RE = re.compile(
+    r"^Summary\s+\[[^\]]+\]\s+\d+\s+tests?\s+run:\s+(.+)$"
+)
+_NEXTEST_PASSED_RE = re.compile(r"\b(\d+)\s+passed\b")
+_NEXTEST_FAILED_RE = re.compile(r"\b(\d+)\s+(?:failed|timed out)\b")
+_NEXTEST_SKIPPED_RE = re.compile(r"\b(\d+)\s+skipped\b")
 
 
 # ---------------------------------------------------------------------------
@@ -707,7 +717,14 @@ def analyze_worker_dag(workers, max_workers=4):
     )
 
 
-def _cargo_command(action, packages=None, locked=True, release=False, extra_args=None):
+def _cargo_command(
+    action,
+    packages=None,
+    locked=True,
+    release=False,
+    extra_args=None,
+    test_runner="cargo",
+):
     extra = list(extra_args or [])
     has_lock_flag = any(a in ("--locked", "--frozen", "--offline") for a in extra)
     if action == "check":
@@ -715,7 +732,10 @@ def _cargo_command(action, packages=None, locked=True, release=False, extra_args
     elif action == "clippy":
         cmd = ["cargo", "clippy", "--all-targets"]
     elif action == "test":
-        cmd = ["cargo", "test"]
+        if test_runner == "nextest" and "--doc" not in extra:
+            cmd = ["cargo", "nextest", "run"]
+        else:
+            cmd = ["cargo", "test"]
     elif action == "build":
         cmd = ["cargo", "build"]
     else:
@@ -758,12 +778,17 @@ def plan_rust_swarm(
     custom_workers=None,
     artifacts=None,
     timeout_seconds=1800,
+    test_runner="cargo",
 ):
     """Discover a Rust workspace and plan parallel cloud build workers."""
     if action not in VALID_ACTIONS:
         raise ValueError("action must be one of: " + ", ".join(VALID_ACTIONS))
     if shard_by not in VALID_SHARD_MODES:
         raise ValueError("shard_by must be one of: " + ", ".join(VALID_SHARD_MODES))
+    if test_runner not in VALID_TEST_RUNNERS:
+        raise ValueError(
+            "test_runner must be one of: " + ", ".join(VALID_TEST_RUNNERS)
+        )
     max_workers = max(1, min(16, int(max_workers)))
     extra = list(cargo_args or [])
     artifact_list = list(artifacts or [])
@@ -794,6 +819,7 @@ def plan_rust_swarm(
         return dict(
             action="custom",
             shard_by="custom",
+            test_runner=test_runner,
             workspace=ws,
             max_workers=max_workers,
             dag=dag,
@@ -857,18 +883,22 @@ def plan_rust_swarm(
                     timeout_seconds=int(timeout_seconds),
                 )
             )
+            test_cmd = _cargo_command(
+                "test",
+                pkg_scope,
+                locked=locked,
+                release=release,
+                extra_args=extra,
+                test_runner=test_runner,
+            )
             workers_in.append(
                 dict(
                     id="cargo-test",
-                    name="cargo test",
+                    name="cargo nextest run"
+                    if test_cmd[:2] == ["cargo", "nextest"]
+                    else "cargo test",
                     packages=selected,
-                    command=_cargo_command(
-                        "test",
-                        pkg_scope,
-                        locked=locked,
-                        release=release,
-                        extra_args=extra,
-                    ),
+                    command=test_cmd,
                     depends_on=[],
                     artifacts=artifact_list,
                     timeout_seconds=int(timeout_seconds),
@@ -900,20 +930,27 @@ def plan_rust_swarm(
                 wid = "test-" + (
                     _slugify(group[0]) if len(group) == 1 else "shard-{}".format(idx)
                 )
-                label = "cargo test -p " + " ".join(group)
+                test_cmd = _cargo_command(
+                    "test",
+                    group,
+                    locked=locked,
+                    release=release,
+                    extra_args=extra,
+                    test_runner=test_runner,
+                )
+                runner_prefix = (
+                    "cargo nextest run -p "
+                    if test_cmd[:2] == ["cargo", "nextest"]
+                    else "cargo test -p "
+                )
+                label = runner_prefix + " ".join(group)
                 workers_in.append(
                     dict(
                         id=wid,
                         name=label[:128],
                         package=group[0] if len(group) == 1 else None,
                         packages=group,
-                        command=_cargo_command(
-                            "test",
-                            group,
-                            locked=locked,
-                            release=release,
-                            extra_args=extra,
-                        ),
+                        command=test_cmd,
                         depends_on=[],
                         artifacts=artifact_list if idx == 1 else [],
                         timeout_seconds=int(timeout_seconds),
@@ -927,21 +964,26 @@ def plan_rust_swarm(
                 if len(selected) == 1
                 else ("workspace-" + action)
             )
+            cmd = _cargo_command(
+                action,
+                pkg_scope,
+                locked=locked,
+                release=release,
+                extra_args=extra,
+                test_runner=test_runner,
+            )
+            label_action = (
+                "nextest run" if cmd[:2] == ["cargo", "nextest"] else action
+            )
             workers_in.append(
                 dict(
                     id=wid,
                     name="cargo {} ({})".format(
-                        action, selected[0] if len(selected) == 1 else "workspace"
+                        label_action, selected[0] if len(selected) == 1 else "workspace"
                     )[:128],
                     package=selected[0] if len(selected) == 1 else None,
                     packages=selected,
-                    command=_cargo_command(
-                        action,
-                        pkg_scope,
-                        locked=locked,
-                        release=release,
-                        extra_args=extra,
-                    ),
+                    command=cmd,
                     depends_on=[],
                     artifacts=artifact_list,
                     timeout_seconds=int(timeout_seconds),
@@ -955,19 +997,26 @@ def plan_rust_swarm(
                     if len(group) == 1
                     else "{}-shard-{}".format(action, idx)
                 )
+                cmd = _cargo_command(
+                    action,
+                    group,
+                    locked=locked,
+                    release=release,
+                    extra_args=extra,
+                    test_runner=test_runner,
+                )
+                label_action = (
+                    "nextest run" if cmd[:2] == ["cargo", "nextest"] else action
+                )
                 workers_in.append(
                     dict(
                         id=wid,
-                        name=("cargo {} -p ".format(action) + " ".join(group))[:128],
+                        name=("cargo {} -p ".format(label_action) + " ".join(group))[
+                            :128
+                        ],
                         package=group[0] if len(group) == 1 else None,
                         packages=group,
-                        command=_cargo_command(
-                            action,
-                            group,
-                            locked=locked,
-                            release=release,
-                            extra_args=extra,
-                        ),
+                        command=cmd,
                         depends_on=[],
                         artifacts=artifact_list
                         if (idx == 1 or len(shards) == 1)
@@ -981,6 +1030,7 @@ def plan_rust_swarm(
         action=action,
         shard_by=shard_by,
         release=bool(release),
+        test_runner=test_runner,
         workspace=ws,
         max_workers=max_workers,
         dag=dag,
@@ -1396,11 +1446,32 @@ def parse_rust_diagnostics(text):
                 failed_tests.append(name)
             continue
 
+        m_nx_fail = _NEXTEST_FAIL_RE.match(stripped)
+        if m_nx_fail:
+            name = m_nx_fail.group(1).strip()
+            if name not in seen_failed and len(failed_tests) < 50:
+                seen_failed.add(name)
+                failed_tests.append(name)
+            continue
+
         m_res = _TEST_RESULT_RE.match(stripped)
         if m_res:
             passed_tests += int(m_res.group(2))
             failed_test_count += int(m_res.group(3))
             ignored_tests += int(m_res.group(4))
+            continue
+
+        m_nx_sum = _NEXTEST_SUMMARY_RE.match(stripped)
+        if m_nx_sum:
+            tail = m_nx_sum.group(1)
+            mp = _NEXTEST_PASSED_RE.search(tail)
+            if mp:
+                passed_tests += int(mp.group(1))
+            for mf in _NEXTEST_FAILED_RE.finditer(tail):
+                failed_test_count += int(mf.group(1))
+            ms = _NEXTEST_SKIPPED_RE.search(tail)
+            if ms:
+                ignored_tests += int(ms.group(1))
 
     parts = []
     if errors:
