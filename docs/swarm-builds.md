@@ -138,7 +138,15 @@ automatically prefer cloud Rust build swarms over local `cargo` invocations).
   can run past the 10-minute synchronous `/execute` cap.
 - Streams stdout/stderr incrementally to private local logs and parses
   structured `rustc` errors (`error[E0...]`, file/line locations, warnings) and
-  `cargo test` failure lists into JSON.
+  `cargo test` / `cargo-nextest` failure lists and summaries into JSON.
+- Supports opt-in `--test-runner cargo|nextest|auto` (default `cargo`;
+  automatically upgrades `cargo test` to `cargo nextest run` in `auto` mode
+  when `cargo-nextest` is installed in the cloud pod, keeping `cargo test` for
+  `--doc`) and opt-in `--sccache off|auto|on` (default `off`; sets
+  `RUSTC_WRAPPER=sccache`, `SCCACHE_DIR=/workspace/.cache/sccache`, and
+  `CARGO_INCREMENTAL=0` when active).
+- Surfaces live read-only Cloud Warm Pool status (`GET /api/v1/pool/overview`)
+  in `buildr swarm doctor` and TUI View 16 (`Cloud swarms`).
 - Optionally downloads built binaries (`artifacts: ["target/release/my-bin"]`)
   with SHA-256 verification and strict path-traversal rejection.
 
@@ -156,8 +164,10 @@ automatically prefer cloud Rust build swarms over local `cargo` invocations).
 ## CoW caching and incremental local dirty-tree sync
 
 Every cloud worker sets `CARGO_HOME=/workspace/.cargo` and
-`CARGO_TARGET_DIR=/workspace/target` so both Cargo's crate cache and compiled
-`target/` artifacts live inside the snapshotted `/workspace` mount.
+`CARGO_TARGET_DIR=/workspace/target` (plus `SCCACHE_DIR=/workspace/.cache/sccache`
+when `--sccache` is enabled) so Cargo's crate cache, compiled `target/`
+artifacts, and optional sccache objects live inside the snapshotted `/workspace`
+mount.
 
 Three cache tiers are supported via `--cache` / `cache_mode`:
 
