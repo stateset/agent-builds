@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.27.3 — 2026-12-25
+
+- Add read-only live Cloud Warm Pool visibility (`GET /api/v1/pool/overview`)
+  via `SandboxClient.pool_overview()`, surfaced in `buildr swarm doctor` (text
+  and JSON, gracefully omitted on controllers without the endpoint) and in TUI
+  View 16 (`Cloud swarms`, polled asynchronously every 15s only while open in
+  full view; zero state initialization and zero network calls when
+  unauthenticated).
+
+- Add opt-in `cargo-nextest` (`--test-runner cargo|nextest|auto`, default
+  `cargo`) and `sccache` (`--sccache off|auto|on`, default `off`) support
+  across CLI, MCP (`buildr_swarm_plan` / `buildr_swarm_submit`), and the
+  bundled `rust-build-swarm` skill: detects installed pod binaries during
+  workspace sync with zero extra HTTP round-trips, upgrades `cargo test` to
+  `cargo nextest run` in `auto` mode (preserving `cargo test` for `--doc`),
+  parses `cargo-nextest` `FAIL`/`TIMEOUT`/`LEAK` and `Summary` output in
+  structured diagnostics, configures `RUSTC_WRAPPER=sccache` /
+  `SCCACHE_DIR=/workspace/.cache/sccache` / `CARGO_INCREMENTAL=0` when
+  enabled, and surfaces active toolchain accelerators in `format_swarm_lines`.
+
 ## 0.27.2 — 2026-12-22
 
 - Surface cloud swarm `session_id`, resolved Mode 2 `cloud_image`, LLM
