@@ -60,8 +60,22 @@ def payload_digest(kind, arguments):
     return hashlib.sha256(json.dumps(dict(kind=kind, arguments=arguments), sort_keys=True, allow_nan=False).encode()).hexdigest()
 
 
+_SWARM_SUBMISSION_KINDS = (
+    'buildr_swarm_submit',
+    'buildr_swarm_fix',
+    'buildr_swarm_code',
+    'buildr_swarm_fleet',
+    'buildr_swarm_verify',
+)
+
+
 def submit(name, arguments):
-    if name not in ('buildr_submit', 'buildr_batch_submit', 'buildr_plan_submit', 'buildr_watch_submit', 'buildr_swarm_submit', 'buildr_swarm_fix'):
+    if name not in (
+        'buildr_submit',
+        'buildr_batch_submit',
+        'buildr_plan_submit',
+        'buildr_watch_submit',
+    ) + _SWARM_SUBMISSION_KINDS:
         raise ValueError('Unsupported durable submission kind')
     if not isinstance(arguments.get('request_key'), str) or not re.fullmatch(r'[A-Za-z0-9._:-]{8,128}', arguments['request_key']):
         raise ValueError('Request key must be 8 to 128 letters, numbers, dots, underscores, colons or hyphens')
@@ -80,16 +94,23 @@ def submit(name, arguments):
             if previous['payload_sha256'] != payload_digest(name, arguments) or previous['kind'] != name:
                 raise ValueError('Request key is already bound to different arguments; nothing was submitted')
             return request_result(with_reader, previous)
-        if name in ('buildr_swarm_submit', 'buildr_swarm_fix'):
+        if name in _SWARM_SUBMISSION_KINDS:
             from . import swarm_builds
             from .swarm_store import SwarmStore
             swarm_spec = {k: v for k, v in arguments.items() if k != 'request_key'}
             if name == 'buildr_swarm_submit':
                 swarm_builds.validate_build_spec(swarm_spec)
+            elif name == 'buildr_swarm_code':
+                swarm_builds.validate_code_spec(swarm_spec)
+            elif name == 'buildr_swarm_fleet':
+                swarm_builds.validate_fleet_spec(swarm_spec)
             else:
                 swarm_reader = SwarmStore(with_reader.root, read_only=True)
                 try:
-                    swarm_builds.validate_fix_spec(swarm_reader, swarm_spec)
+                    if name == 'buildr_swarm_fix':
+                        swarm_builds.validate_fix_spec(swarm_reader, swarm_spec)
+                    else:
+                        swarm_builds.validate_verify_spec(swarm_reader, swarm_spec)
                 finally:
                     swarm_reader.close()
         else:
@@ -154,7 +175,7 @@ def submit(name, arguments):
                     result['watch_id'] = external.create(store, definition)
                     record(store, key, 'in_flight', result)
                     external.spawn(store, result['watch_id'])
-                elif name in ('buildr_swarm_submit', 'buildr_swarm_fix'):
+                elif name in _SWARM_SUBMISSION_KINDS:
                     from . import swarm_builds
                     from .swarm_store import SwarmStore
                     swarm_store = SwarmStore(store.root, read_only=False)
@@ -162,10 +183,21 @@ def submit(name, arguments):
                         swarm_spec = {k: v for k, v in arguments.items() if k != 'request_key'}
                         if name == 'buildr_swarm_submit':
                             swarm_id = swarm_builds.create_build_swarm(swarm_store, swarm_spec)
+                            mode_label = 'build'
+                        elif name == 'buildr_swarm_code':
+                            swarm_id = swarm_builds.create_code_swarm(swarm_store, swarm_spec)
+                            mode_label = 'code'
+                        elif name == 'buildr_swarm_fleet':
+                            swarm_id = swarm_builds.create_fleet_swarm(swarm_store, swarm_spec)
+                            mode_label = 'fleet'
+                        elif name == 'buildr_swarm_verify':
+                            swarm_id = swarm_builds.create_verify_swarm(swarm_store, swarm_spec)
+                            mode_label = 'build'
                         else:
                             swarm_id = swarm_builds.create_fix_swarm(swarm_store, swarm_spec)
+                            mode_label = 'fix'
                         result['swarm_id'] = swarm_id
-                        result['mode'] = 'build' if name == 'buildr_swarm_submit' else 'fix'
+                        result['mode'] = mode_label
                         result['local_cpu_slots_reserved'] = 0
                         # Persist swarm handle before spawning detached controller.
                         record(store, key, 'in_flight', result)

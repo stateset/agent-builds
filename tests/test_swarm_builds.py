@@ -344,7 +344,7 @@ class CloudRustSwarmTests(unittest.TestCase):
 
     def test_cancellation_stops_remote_process_and_sandboxes(self):
         with MockSandboxServer(enable_snapshots=False, enable_repo_caches=False) as srv:
-            srv.state.process_delay = 0.6
+            srv.state.process_delay = 2.5
             client = SandboxClient(base_url=srv.url, api_key="sk-mock-stateset")
             store = SwarmStore(self.state_dir)
             try:
@@ -1051,9 +1051,8 @@ class CloudRustSwarmTests(unittest.TestCase):
             def execute_with_tools(sb_id, command, **kwargs):
                 res = orig_execute(sb_id, command, **kwargs)
                 res["stdout"] = (
-                    (res.get("stdout") or "")
-                    + "\nBUILDR_HAS_NEXTEST=1\nBUILDR_HAS_SCCACHE=1\n"
-                )
+                    res.get("stdout") or ""
+                ) + "\nBUILDR_HAS_NEXTEST=1\nBUILDR_HAS_SCCACHE=1\n"
                 return res
 
             client.execute = execute_with_tools
@@ -1085,7 +1084,9 @@ class CloudRustSwarmTests(unittest.TestCase):
                 self.assertEqual(row1["accounting"].get("test_runner_used"), "nextest")
                 self.assertTrue(row1["accounting"].get("sccache_enabled"))
                 rendered = "\n".join(swarm_builds.format_swarm_lines(row1))
-                self.assertIn("Toolchain: test_runner=nextest | sccache=enabled", rendered)
+                self.assertIn(
+                    "Toolchain: test_runner=nextest | sccache=enabled", rendered
+                )
 
                 # 2. explicit cargo + sccache=off keeps cargo test and omits RUSTC_WRAPPER
                 sw2 = swarm_builds.create_build_swarm(

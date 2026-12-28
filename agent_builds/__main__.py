@@ -59,7 +59,7 @@ def preflight_command(args):
 
 
 def parser(run_only=False):
-    root = argparse.ArgumentParser(description='Buildr: shared build queue and TUI for Ghostty and Herdr')
+    root = argparse.ArgumentParser(description='Buildr: shared build queue, cloud coding/Rust swarms, and TUI for Ghostty, Herdr, tmux, and Rex')
     root.add_argument('--version', action='version', version=__version__)
     sub = root.add_subparsers(dest='action')
     if run_only:
@@ -67,6 +67,7 @@ def parser(run_only=False):
         sub = SelectedParsers(sub, 'run')
     tui = sub.add_parser('tui', help='Open the terminal dashboard (default)')
     tui.add_argument('--cwd', default=os.getcwd())
+    tui.add_argument('--view', default='0', help='Initial dashboard view (0..16, jobs, or swarms)')
     workbench=sub.add_parser('workbench',help='Inspect bottlenecks, CPU/RAM comparisons and reviewed trials for one job')
     workbench.add_argument('job')
     workbench.add_argument('--json',action='store_true')
@@ -344,12 +345,19 @@ def parser(run_only=False):
         if action == 'ask':
             command.add_argument('--model', required=True, help='Already installed local Ollama model; no cloud models/downloads')
             command.add_argument('--threads', type=int, default=1)
-    mcp = sub.add_parser('mcp', help='MCP stdio interface to the same queue for coding agents')
+    mcp = sub.add_parser('mcp', help='MCP stdio interface for coding swarms, Cloud Rust builds, and local build queue')
     mcp_sub = mcp.add_subparsers(dest='mcp_action', required=True)
     mcp_serve = mcp_sub.add_parser('serve', help='Read newline-delimited MCP on stdin; protocol messages only on stdout')
     mcp_serve.add_argument('--read-only', action='store_true', help='Expose inspection tools only')
-    mcp_serve.add_argument('--profile', choices=['all', 'swarm'], default='all', help='Tool profile: all (default) or swarm (focused cloud Rust build swarm tools only)')
+    mcp_serve.add_argument('--profile', choices=['all', 'swarm'], default='all', help='Tool profile: all (default) or swarm (unified coding swarms, multi-repo fleets, Cloud Rust builds, and Rex tools)')
     mcp_serve.add_argument('--allow-root', action='append', help='Allow new command working directories only under this absolute root; repeat as needed. Not an OS sandbox.')
+    mcp_cfg = mcp_sub.add_parser('config', help='Print ready-to-use MCP server configuration for coding agents and Rex (read-only)')
+    mcp_cfg.add_argument('--client', choices=['json', 'agy', 'claude-code', 'codex', 'cursor'], default='json')
+    mcp_cfg.add_argument('--profile', choices=['all', 'swarm'], default='swarm')
+    mcp_cfg.add_argument('--name', default='buildr-rust-swarm')
+    mcp_cfg.add_argument('--read-only', action='store_true')
+    mcp_cfg.add_argument('--include-sandbox-mcp', action='store_true', help='Also include @stateset/sandbox-mcp alongside Buildr in JSON/Codex output')
+    mcp_cfg.add_argument('--allow-root', action='append', default=[])
     from .swarm_cli import add_parser as add_swarm_parser
     add_swarm_parser(sub)
     watches = sub.add_parser('watch', help='Observe external completion with short queued read-only probes and no idle reservations')
@@ -483,6 +491,41 @@ def main():
             finally:
                 reader.close()
         if args.action == 'mcp':
+            if args.mcp_action == 'config':
+                from .rex import buildr_executable
+                cmd = buildr_executable()
+                serve_args = cmd[1:] + ['mcp', 'serve', '--profile', args.profile]
+                if args.read_only:
+                    serve_args.append('--read-only')
+                roots = list(args.allow_root or [str(Path.home())])
+                for root_dir in roots:
+                    serve_args.extend(['--allow-root', str(Path(root_dir).expanduser().resolve())])
+                if args.client in ('agy', 'claude-code'):
+                    cli_bin = 'agy' if args.client == 'agy' else 'claude'
+                    print('{} mcp add {} -- {} {}'.format(
+                        cli_bin, args.name, shlex.quote(cmd[0]),
+                        ' '.join(shlex.quote(a) for a in serve_args),
+                    ))
+                    if args.include_sandbox_mcp:
+                        print('{} mcp add stateset-sandbox -e "STATESET_API_KEY=$STATESET_API_KEY" -e STATESET_MCP_TOOL_PROFILE=all -- npx -y @stateset/sandbox-mcp'.format(cli_bin))
+                elif args.client == 'codex':
+                    print('[mcp_servers.{}]'.format(args.name))
+                    print('command = ' + json.dumps(cmd[0]))
+                    print('args = ' + json.dumps(serve_args))
+                    if args.include_sandbox_mcp:
+                        print('\n[mcp_servers.stateset-sandbox]')
+                        print('command = "npx"')
+                        print('args = ["-y", "@stateset/sandbox-mcp"]')
+                else:
+                    servers = {args.name: dict(command=cmd[0], args=serve_args)}
+                    if args.include_sandbox_mcp:
+                        servers['stateset-sandbox'] = dict(
+                            command='npx',
+                            args=['-y', '@stateset/sandbox-mcp'],
+                            env=dict(STATESET_API_KEY='${STATESET_API_KEY}', STATESET_MCP_TOOL_PROFILE='all'),
+                        )
+                    print(json.dumps(dict(mcpServers=servers), indent=2))
+                return 0
             from .execution_policy import configure
             configure(args.allow_root)
             from .mcp import serve
@@ -495,7 +538,7 @@ def main():
             return handle_swarm(args)
         if args.action in (None, 'tui'):
             from .tui import launch
-            launch(getattr(args, 'cwd', os.getcwd()))
+            launch(getattr(args, 'cwd', os.getcwd()), view=getattr(args, 'view', '0'))
             return 0
         if args.action == 'run':
             return execute(args)

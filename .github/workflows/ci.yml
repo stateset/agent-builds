@@ -80,9 +80,11 @@ jobs:
           python -m agent_builds run --lane quick --jobs 1 --memory-gb 1 --timeout 120 -- python -m ruff format --check \
             agent_builds/sandbox_client.py agent_builds/rust_workspace.py \
             agent_builds/swarm_store.py agent_builds/swarm_builds.py agent_builds/swarm_cli.py \
+            agent_builds/coding_swarms.py agent_builds/rex.py \
             tests/mock_sandbox_server.py tests/test_rust_workspace.py tests/test_sandbox_client.py \
-            tests/test_swarm_builds.py tests/test_swarm_mcp.py tests/test_tui_swarms.py
-          python -m agent_builds run --lane quick --jobs 1 --memory-gb 1 --timeout 120 -- python -m mypy --follow-imports=skip --check-untyped-defs agent_builds/execution_policy.py agent_builds/polling.py agent_builds/launch.py agent_builds/sandbox_client.py agent_builds/rust_workspace.py agent_builds/swarm_store.py agent_builds/swarm_builds.py agent_builds/swarm_cli.py
+            tests/test_swarm_builds.py tests/test_swarm_mcp.py tests/test_tui_swarms.py \
+            tests/test_coding_fleet_rex.py
+          python -m agent_builds run --lane quick --jobs 1 --memory-gb 1 --timeout 120 -- python -m mypy --follow-imports=skip --check-untyped-defs agent_builds/execution_policy.py agent_builds/polling.py agent_builds/launch.py agent_builds/sandbox_client.py agent_builds/rust_workspace.py agent_builds/swarm_store.py agent_builds/swarm_builds.py agent_builds/swarm_cli.py agent_builds/coding_swarms.py agent_builds/rex.py
       - name: Verify bounded admission reads with bulky evidence
         if: matrix.python == '3.12'
         run: |
