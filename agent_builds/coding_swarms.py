@@ -60,6 +60,10 @@ VALID_RUST_VERIFY_STRATEGIES = ("combined", "per_worker")
 DEFAULT_CODING_PROVIDER = "agy"
 DEFAULT_CODING_BUDGET_USD = 5.0
 DEFAULT_FLEET_MAX_PARALLEL = 4
+_PROVIDER_TEMPLATES = {
+    "agy": "agy",
+    "claude-code": "claude-code",
+}
 _WORKER_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _MAX_PATCH_BYTES = 8 * 1024 * 1024
@@ -630,7 +634,7 @@ def validate_code_spec(spec):
     )
 
     ws = _repo_metadata(cwd)
-    default_template = "rust" if ws.get("is_rust") else "base"
+    default_template = _PROVIDER_TEMPLATES.get(provider) or "base"
     resources = swarm_builds._validate_resource_fields(
         dict(spec, template=spec.get("template") or default_template)
     )
