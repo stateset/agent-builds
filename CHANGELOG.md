@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.28.1 — 2026-12-28
+
+- Fix default cloud template selection for `mode="code"` AI coding swarms on
+  Rust repositories: select the coding provider's template (`agy` ->
+  `sandbox-agy`, `claude-code` -> `sandbox-claude`, others -> `base`) unless
+  `--template` / `--image` is explicitly overridden, keeping coding agent
+  sandboxes cleanly separated from `sandbox-rust` verification sandboxes
+  (`auto_verify_rust` / `buildr swarm verify`).
+
 ## 0.28.0 — 2026-12-28
 
 - Add unified **AI Coding Swarms** (`mode="code"`), **Closed-Loop Cloud Rust

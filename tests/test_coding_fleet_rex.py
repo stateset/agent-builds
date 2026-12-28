@@ -248,6 +248,37 @@ class CodingFleetAndRexTests(unittest.TestCase):
         self.assertIsNotNone(plan["rust_verification_plan"])
         self.assertEqual(plan["rust_verification_plan"]["action"], "verify")
 
+        # Coding swarms select the coding provider template (not sandbox-rust!), while
+        # closed-loop Rust verification keeps sandbox-rust so coding and build images stay cleanly separated.
+        agy_spec = swarm_builds.validate_code_spec(
+            dict(
+                cwd=str(self.rust_repo),
+                task="Fix bug",
+                provider="agy",
+                auto_verify_rust=True,
+            )
+        )
+        self.assertEqual(agy_spec["template"], "agy")
+        claude_spec = swarm_builds.validate_code_spec(
+            dict(
+                cwd=str(self.rust_repo),
+                task="Fix bug",
+                provider="claude-code",
+                auto_verify_rust=True,
+            )
+        )
+        self.assertEqual(claude_spec["template"], "claude-code")
+        codex_spec = swarm_builds.validate_code_spec(
+            dict(cwd=str(self.rust_repo), task="Fix bug", provider="codex")
+        )
+        self.assertEqual(codex_spec["template"], "base")
+        override_spec = swarm_builds.validate_code_spec(
+            dict(
+                cwd=str(self.rust_repo), task="Fix bug", provider="agy", template="rust"
+            )
+        )
+        self.assertEqual(override_spec["template"], "rust")
+
     def test_coding_swarm_closed_loop_rust_patch_verification_never_mutates_local(self):
         client = SandboxClient(base_url=self.server.url, api_key="sk-mock-stateset")
         store = SwarmStore(self.state)
