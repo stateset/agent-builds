@@ -636,7 +636,13 @@ def validate_code_spec(spec):
     ws = _repo_metadata(cwd)
     default_template = _PROVIDER_TEMPLATES.get(provider) or "base"
     resources = swarm_builds._validate_resource_fields(
-        dict(spec, template=spec.get("template") or default_template)
+        dict(
+            spec,
+            template=spec.get("template") or default_template,
+            # Managed Swarm CSI forks provision 10Gi PVCs by default on PD-CSI;
+            # a 20Gi base snapshot cannot be restored into a smaller 10Gi PVC.
+            workspace_size=spec.get("workspace_size") or "10Gi",
+        )
     )
 
     # Normalize coding workers from explicit workers, preset, roles shorthand, or single task

@@ -428,7 +428,9 @@ def validate_fix_spec(store, spec):
     max_fix_attempts = int(spec.get("max_fix_attempts", DEFAULT_FIX_ATTEMPTS))
     if not 0 <= max_fix_attempts <= 5:
         raise ValueError("max_fix_attempts must be between 0 and 5")
-    resources = _validate_resource_fields(spec)
+    resources = _validate_resource_fields(
+        dict(spec, workspace_size=spec.get("workspace_size") or "10Gi")
+    )
 
     targets = []
     if parent is not None:
