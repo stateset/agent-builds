@@ -74,7 +74,7 @@ VIEWS = (
     View(
         16,
         "Cloud swarms",
-        "Inspect offloaded Rust build swarms and cloud workers; read only",
+        "Inspect cloud coding swarms, fleets, and Rust build swarms; read only",
     ),
 )
 
@@ -333,7 +333,7 @@ def choose_menu(screen, picker, paint, title, reason):
 
 
 _FULL_FOOTERS = {
-    16: "V views  j/k swarm  PgUp/Dn scroll  c cancel  r reconcile  v next  ? q",
+    16: "V views  j/k swarm  PgUp/Dn scroll  a approve  c cancel  r reconcile  v next  ? q",
     15: "V views Tab/Shift+Tab receipt j/k PgUp/Dn Home/End J job U jobs ? q",
     14: "V views / find j/k PgUp/Dn Home/End w jobs i details l logs g blocker ? q",
     0: "V views  / find  l logs  w why  ? help  q quit",
@@ -347,7 +347,7 @@ _FULL_FOOTERS = {
     13: "V views  b back  J job  / find  n/N match  End live  l jobs  ? help  q quit",
 }
 _MEDIUM_FOOTERS = {
-    16: "V j/k swarm PgUp/Dn c cancel r reconcile v ? q",
+    16: "V j/k swarm PgUp/Dn a approve c cancel r reconcile v ? q",
     15: "V Tab receipt j/k Pg Home/End U jobs ? q",
     14: "V / j/k PgUp/Dn Home/End w jobs i details l logs g ? q",
     0: "V views / find l logs w why ? help q quit",

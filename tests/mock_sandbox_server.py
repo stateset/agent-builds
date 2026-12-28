@@ -40,6 +40,7 @@ class MockSandboxState:
         self.processes = {}  # (sb_id, proc_id) -> dict(...)
         self.repo_caches = {}  # cache_id -> dict(...)
         self.managed_swarms = {}  # swarm_id -> dict(...)
+        self.managed_patch_factory = None  # optional fn(body, state) -> list[dict]
         self.requests = []  # list of (method, path)
         self.process_delay = 0.02
         self.pool_overview = dict(
@@ -319,7 +320,10 @@ class MockSandboxState:
         sw_id = "swm_" + uuid.uuid4().hex[:12]
         workers = {}
         patches = []
-        for w in body.get("workers") or []:
+        raw_workers = body.get("workers") or []
+        if not raw_workers and body.get("preset"):
+            raw_workers = [dict(id="preset-1", role=body["preset"])]
+        for w in raw_workers:
             wid = w["id"]
             workers[wid] = dict(
                 id=wid,
@@ -327,26 +331,48 @@ class MockSandboxState:
                 status="running",
                 sandbox_id="sb-fix-" + wid[:8],
             )
-            patches.append(
-                dict(
-                    worker_id=wid,
-                    files=["crates/core/src/lib.rs"],
-                    patch=(
-                        "diff --git a/crates/core/src/lib.rs b/crates/core/src/lib.rs\n"
-                        "--- a/crates/core/src/lib.rs\n"
-                        "+++ b/crates/core/src/lib.rs\n"
-                        "@@ -1 +1 @@\n"
-                        "-// COMPILE_ERROR\n"
-                        "+pub fn fixed() -> i32 { 42 }\n"
-                    ),
-                )
-            )
+        if self.managed_patch_factory is not None:
+            patches = list(self.managed_patch_factory(body, self))
+        else:
+            default_rel = "crates/core/src/lib.rs"
+            default_old = "// COMPILE_ERROR"
+            base_sb_id = body.get("base_sandbox_id")
+            if base_sb_id and base_sb_id in self.sandboxes:
+                ws = Path(self.sandboxes[base_sb_id]["workspace"])
+                for candidate in sorted(ws.rglob("*.rs")):
+                    text = candidate.read_text(encoding="utf-8", errors="replace")
+                    lines = text.splitlines()
+                    if lines:
+                        default_rel = candidate.relative_to(ws).as_posix()
+                        default_old = lines[0]
+                        break
+            for idx, w in enumerate(raw_workers):
+                wid = w["id"]
+                if idx == 0:
+                    patches.append(
+                        dict(
+                            worker_id=wid,
+                            files=[default_rel],
+                            patch=(
+                                "diff --git a/{p} b/{p}\n"
+                                "--- a/{p}\n"
+                                "+++ b/{p}\n"
+                                "@@ -1 +1 @@\n"
+                                "-{old}\n"
+                                "+pub fn fixed() -> i32 {{ 42 }}\n"
+                            ).format(p=default_rel, old=default_old),
+                        )
+                    )
+        require_approval = bool(body.get("require_wave_approval") or body.get("wave_gates"))
         entry = dict(
             id=sw_id,
             status="running",
             request=body,
             workers=workers,
             patches=patches,
+            steering_notes=[],
+            require_approval=require_approval,
+            approved=False,
             cancelled=False,
         )
         with self.lock:
@@ -357,8 +383,12 @@ class MockSandboxState:
             with self.lock:
                 if entry["cancelled"]:
                     return
+                if entry["require_approval"] and not entry["approved"]:
+                    entry["status"] = "awaiting_approval"
+                    return
                 for w in entry["workers"].values():
                     w["status"] = "completed"
+                    w["exit_code"] = 0
                 entry["status"] = "completed"
 
         threading.Thread(target=_finish, daemon=True).start()
@@ -585,7 +615,30 @@ def _make_handler(state):
                         )
                     return self._send_json(200, payload)
 
-            # /api/v1/swarms/:id ...
+            # /api/v1/swarms/presets and /api/v1/swarms/:id ...
+            if path == "/api/v1/swarms/presets":
+                return self._send_json(
+                    200,
+                    dict(
+                        presets=[
+                            dict(
+                                id="feature-ship",
+                                name="Feature Ship Swarm",
+                                description="Design + test spec -> implement -> verify",
+                                category="engineering",
+                                default_concurrency=2,
+                                default_egress_profile="package-registries",
+                                workers=[
+                                    dict(id="design", role="feature-designer", depends_on=[]),
+                                    dict(id="implement", role="feature-implementer", depends_on=["design"]),
+                                ],
+                                waves=[["design"], ["implement"]],
+                            )
+                        ],
+                        count=1,
+                        egress_profiles={"none": "No egress", "package-registries": "Registries only"},
+                    ),
+                )
             if len(parts) >= 4 and parts[:3] == ["api", "v1", "swarms"]:
                 sw_id = parts[3]
                 with state.lock:
@@ -602,6 +655,7 @@ def _make_handler(state):
                             status=sw["status"],
                             workers=sw["workers"],
                             error=sw.get("error"),
+                            synthesis_summary="Mock coding swarm completed cleanly.",
                             budget=sw.get(
                                 "budget",
                                 dict(
@@ -617,6 +671,10 @@ def _make_handler(state):
                 if len(parts) == 5 and parts[4] == "patches":
                     return self._send_json(
                         200, dict(swarm_id=sw_id, patches=sw["patches"], conflicts=[])
+                    )
+                if len(parts) == 5 and parts[4] == "report":
+                    return self._send_json(
+                        200, dict(report=dict(swarm_id=sw_id, status=sw["status"]), markdown="# Swarm Report\n")
                     )
                 if len(parts) == 7 and parts[4] == "workers" and parts[6] == "logs":
                     return self._send_json(
@@ -798,9 +856,67 @@ def _make_handler(state):
                         ),
                     )
 
-            # /api/v1/swarms (Mode 2 Managed Swarm)
+            # /api/v1/swarms (Managed Coding & Fix Swarms)
             if path == "/api/v1/swarms":
                 return self._send_json(201, state.create_managed_swarm(body))
+            if (
+                len(parts) == 5
+                and parts[:3] == ["api", "v1", "swarms"]
+                and parts[4] == "steer"
+            ):
+                sw_id = parts[3]
+                with state.lock:
+                    sw = state.managed_swarms.get(sw_id)
+                    if not sw:
+                        return self._send_error(
+                            404, "AGENT_TASK_NOT_FOUND", "Not found"
+                        )
+                    sw["steering_notes"].append(body)
+                return self._send_json(
+                    200, dict(id=sw_id, status=sw["status"], steering_notes=sw["steering_notes"])
+                )
+            if (
+                len(parts) == 5
+                and parts[:3] == ["api", "v1", "swarms"]
+                and parts[4] == "approve"
+            ):
+                sw_id = parts[3]
+                with state.lock:
+                    sw = state.managed_swarms.get(sw_id)
+                    if not sw:
+                        return self._send_error(
+                            404, "AGENT_TASK_NOT_FOUND", "Not found"
+                        )
+                    sw["approved"] = True
+                    for w in sw["workers"].values():
+                        w["status"] = "completed"
+                        w["exit_code"] = 0
+                    sw["status"] = "completed"
+                return self._send_json(
+                    200, dict(id=sw_id, status="completed", workers=sw["workers"])
+                )
+            if (
+                len(parts) == 5
+                and parts[:3] == ["api", "v1", "swarms"]
+                and parts[4] == "create-pr"
+            ):
+                sw_id = parts[3]
+                with state.lock:
+                    sw = state.managed_swarms.get(sw_id)
+                    if not sw:
+                        return self._send_error(
+                            404, "AGENT_TASK_NOT_FOUND", "Not found"
+                        )
+                return self._send_json(
+                    201,
+                    dict(
+                        repo=body.get("repo") or "stateset/demo",
+                        number=42,
+                        branch=body.get("branch_name") or ("swarm/" + sw_id),
+                        draft=bool(body.get("draft", True)),
+                        url="https://github.com/stateset/demo/pull/42",
+                    ),
+                )
             if (
                 len(parts) == 5
                 and parts[:3] == ["api", "v1", "swarms"]

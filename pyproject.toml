@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "agent-builds"
 dynamic = ["version"]
-description = "Buildr: shared build queue and terminal UI for Ghostty and Herdr"
+description = "Buildr: shared build queue, cloud coding/Rust swarms, and TUI for Ghostty, Herdr, tmux, and Rex"
 requires-python = ">=3.8"
 dependencies = []
 readme = "README.md"

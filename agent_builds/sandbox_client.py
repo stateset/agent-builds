@@ -1030,8 +1030,22 @@ class SandboxClient:
         )
 
     # ------------------------------------------------------------------
-    # Managed Cloud Swarms (/api/v1/swarms — Mode 2 Agentic Fix Swarms)
+    # Managed Cloud Swarms (/api/v1/swarms — Coding & Fix Swarms)
     # ------------------------------------------------------------------
+
+    def list_swarm_presets(self):
+        return self.request_json("GET", "/swarms/presets")
+
+    def plan_managed_swarm(self, payload):
+        return self.request_json("POST", "/swarms/plan", body=dict(payload))
+
+    def list_managed_swarms(self, status=None, limit=25, source="managed"):
+        query: Dict[str, Any] = dict(limit=max(1, min(100, int(limit))))
+        if status:
+            query["status"] = str(status)
+        if source:
+            query["source"] = str(source)
+        return self.request_json("GET", "/swarms", query=query)
 
     def create_managed_swarm(self, payload, idempotency_key=None):
         key = idempotency_key or ("buildr-swarm-" + uuid.uuid4().hex)
@@ -1048,6 +1062,26 @@ class SandboxClient:
             "GET", "/swarms/" + urllib.parse.quote(str(swarm_id), safe="")
         )
 
+    def steer_managed_swarm(self, swarm_id, message, worker_id=None):
+        body: Dict[str, Any] = dict(message=str(message))
+        if worker_id:
+            body["worker_id"] = str(worker_id)
+        return self.request_json(
+            "POST",
+            "/swarms/{}/steer".format(urllib.parse.quote(str(swarm_id), safe="")),
+            body=body,
+        )
+
+    def approve_managed_swarm(self, swarm_id, steering_prompt=None):
+        body: Dict[str, Any] = {}
+        if steering_prompt:
+            body["steering_prompt"] = str(steering_prompt)
+        return self.request_json(
+            "POST",
+            "/swarms/{}/approve".format(urllib.parse.quote(str(swarm_id), safe="")),
+            body=body,
+        )
+
     def cancel_managed_swarm(self, swarm_id, stop_sandboxes=True):
         return self.request_json(
             "POST",
@@ -1061,6 +1095,13 @@ class SandboxClient:
             "/swarms/{}/patches".format(urllib.parse.quote(str(swarm_id), safe="")),
         )
 
+    def get_managed_swarm_report(self, swarm_id, fmt="json"):
+        return self.request_json(
+            "GET",
+            "/swarms/{}/report".format(urllib.parse.quote(str(swarm_id), safe="")),
+            query=dict(format=str(fmt)),
+        )
+
     def get_managed_swarm_worker_logs(self, swarm_id, worker_id, limit_bytes=32768):
         return self.request_json(
             "GET",
@@ -1071,6 +1112,15 @@ class SandboxClient:
             query=dict(limit_bytes=int(limit_bytes))
             if limit_bytes is not None
             else None,
+        )
+
+    def create_managed_swarm_pr(self, swarm_id, options=None):
+        body = dict(options or {})
+        return self.request_json(
+            "POST",
+            "/swarms/{}/create-pr".format(urllib.parse.quote(str(swarm_id), safe="")),
+            body=body,
+            timeout=max(self.timeout, 60.0),
         )
 
 

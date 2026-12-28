@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.28.0 — 2026-12-28
+
+- Add unified **AI Coding Swarms** (`mode="code"`), **Closed-Loop Cloud Rust
+  Patch Verification** (`mode="build"` with `patch_files` / `auto_verify_rust`),
+  and **Multi-Repo Fleets** (`mode="fleet"`) orchestrated over StateSet Sandbox
+  with zero local CPU/RAM reservations (`agent_builds/coding_swarms.py`):
+  - Fan out parallel coding agents (`agy`, `claude-code`, `codex`, `gemini-cli`,
+    `opencode`) via 6 built-in presets, repeatable `--subtask` / `--role` /
+    `--worker` specs, or JSON DAG manifests (`--tasks-file`), uploading dirty
+    local trees through `.buildrignore`-filtered CSI base snapshots with hard
+    USD/token budgets, wave approval gates, live steering, and unified git
+    patch collection (never auto-mutating the local checkout).
+  - Verify collected patches inside isolated `sandbox-rust` pods (`combined` or
+    `per_worker` parallel fan-out strategies, with warm demand pools, CSI CoW
+    caches, `cargo-nextest`, and `sccache`) plus read-only local cleanliness
+    checks (`buildr swarm patches <id> --check` via `git apply --check`).
+  - Fan out `code`, `build`, or `code+rust` swarms across 1–16 repositories
+    under one aggregate fleet handle (`buildr swarm fleet` and one-command
+    `buildr swarm fanout`) with `max_parallel_repos`, `fleet_budget_usd`
+    enforcement, aggregated patches, and cascading cancel/reconcile.
+
+- Expand the unified MCP server (`buildr mcp serve --profile swarm`) to 22
+  tools across StateSet Sandbox and Buildr (`buildr_swarm_doctor`,
+  `buildr_swarm_presets`, `buildr_swarm_code_plan`, `buildr_swarm_code`,
+  `buildr_swarm_fleet`, `buildr_swarm_verify`, `buildr_swarm_patches`,
+  `buildr_swarm_steer`, `buildr_swarm_approve`, `buildr_swarm_rex_status`, and
+  explicit `buildr_swarm_rex_open`), with durable `request_key` idempotency and
+  `buildr mcp config` (`--client json|agy|claude-code|codex|cursor`, optional
+  `--include-sandbox-mcp`).
+
+- Add first-class **Rex** multiplexer integration (`agent_builds/rex.py`,
+  `buildr swarm rex status|dashboard|watch|init-lua`, opt-in `--rex` /
+  `--rex-split` launch flags, `buildr tui --view swarms`, TUI View 16 live
+  wave-gate approval with `a`, and `docs/rex-swarms.lua` palette actions).
+
 ## 0.27.3 — 2026-12-25
 
 - Add read-only live Cloud Warm Pool visibility (`GET /api/v1/pool/overview`)

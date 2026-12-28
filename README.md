@@ -2,9 +2,11 @@
 
 A local build queue for coding agents sharing one Linux machine.
 
-Buildr coordinates builds, tests and verification across repositories. Agents
-submit through a CLI or MCP server; you monitor the same queue in a terminal UI.
-It works in Ghostty, Herdr, tmux and ordinary terminals. Herdr is optional.
+Buildr coordinates builds, tests and verification across repositories — and fans
+out AI coding swarms, multi-repo fleets, and Cloud Rust builds to StateSet
+Sandbox with zero local CPU/RAM slots. Agents submit through a CLI or MCP
+server; you monitor the same queue in a terminal UI. It works in Ghostty,
+Herdr, tmux, Rex and ordinary terminals. Herdr and Rex are optional.
 
 ```sh
 buildr run --lane quick --jobs 2 --memory-gb 2 -- cargo check --locked
@@ -121,11 +123,13 @@ Point your agent's stdio MCP configuration at the installed executable:
 }
 ```
 
-To offload CPU-heavy Rust builds to parallel StateSet Sandbox cloud workers
-(reserving zero local CPU/RAM slots), set `STATESET_API_KEY` and use the
-`buildr_swarm_*` tools in the same MCP server — or run a focused Rust swarm
-server with `["mcp", "serve", "--profile", "swarm", ...]`. See
-[Cloud Rust Build Swarms](docs/swarm-builds.md).
+To fan out AI coding swarms, multi-repo fleets, and CPU-heavy Rust builds or
+patch verification to parallel StateSet Sandbox cloud workers (reserving zero
+local CPU/RAM slots), set `STATESET_API_KEY` and use the 22 `buildr_swarm_*`
+tools in the same MCP server — or run a focused unified swarm server with
+`["mcp", "serve", "--profile", "swarm", ...]` (print client configs with
+`buildr mcp config`). See [Cloud Coding & Rust Swarms](docs/CODING_AND_RUST_SWARMS.md)
+and [Cloud Rust Build Swarms](docs/swarm-builds.md).
 
 Use `command -v buildr` to find that path. Submit literal arguments once with a
 unique `request_key`, retain the returned handle and poll it. After a lost
@@ -178,6 +182,7 @@ split panes. See the [TUI guide](docs/tui.md) for browsing and inspection contro
 | Representative workflow comparisons | [Workflow studies](docs/workflow-studies.md) |
 | Optional worker backends | [Workers](docs/workers.md) |
 | Cloud Rust build swarms (StateSet Sandbox) | [Cloud Rust Swarms](docs/swarm-builds.md) |
+| AI coding swarms, fleets, patch verify & Rex | [Coding & Rust Swarms](docs/CODING_AND_RUST_SWARMS.md) |
 | Queue coordination and compatibility | [Scaling](docs/scaling.md) |
 | Real runner processes and retained correctness evidence | [Process-scale checks](docs/process-scale.md) |
 | Additional commands and feature history | [CLI reference](docs/cli-reference.md) |

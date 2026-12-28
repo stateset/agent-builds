@@ -274,6 +274,32 @@ def validate_build_spec(spec):
 
         base_url = normalize_base_url(spec["base_url"])
 
+    patch_files: List[Dict[str, Any]] = []
+    raw_patches = spec.get("patch_files") or []
+    if raw_patches:
+        if not isinstance(raw_patches, list) or len(raw_patches) > 32:
+            raise ValueError("patch_files must be a list of at most 32 files")
+        for item in raw_patches:
+            p_raw = item["local_path"] if isinstance(item, dict) else item
+            p = Path(str(p_raw)).expanduser()
+            if not p.is_absolute() or not p.is_file():
+                raise ValueError("Patch file must exist as an absolute path: " + str(p_raw))
+            p = p.resolve()
+            data = p.read_bytes()
+            if len(data) > 8 * 1024 * 1024:
+                raise ValueError("Patch file exceeds 8 MiB limit: " + str(p))
+            patch_files.append(
+                dict(
+                    local_path=str(p),
+                    name=p.name,
+                    bytes=len(data),
+                    sha256=hashlib.sha256(data).hexdigest(),
+                )
+            )
+    parent_swarm_id = str(spec.get("parent_swarm_id") or "").strip()
+    if parent_swarm_id:
+        validate_handle(parent_swarm_id)
+
     return dict(
         name=name,
         cwd=str(root),
@@ -293,6 +319,8 @@ def validate_build_spec(spec):
         artifact_dir=artifact_dir,
         track_source=bool(spec.get("track_source", True)),
         base_url=base_url,
+        patch_files=patch_files,
+        parent_swarm_id=parent_swarm_id,
         workspace=plan["workspace"],
         dag=plan["dag"],
         **resources,
@@ -367,6 +395,7 @@ def create_build_swarm(store, spec):
         repo_url=ws["git"].get("remote_url") or "",
         lockfile_hash=ws["lockfile_hash"],
         source=src,
+        parent_swarm_id=validated.get("parent_swarm_id") or "",
     )
 
 
@@ -1498,6 +1527,69 @@ def _download_worker_artifacts(
     return downloaded
 
 
+def _apply_patches_in_sandbox(client, sandbox_id, patch_files):
+    """Upload and apply unified diff patch files strictly inside cloud ``/workspace``.
+
+    Never modifies the user's local checkout. Uses ``git apply`` when available
+    (works even without ``.git``) and falls back to ``patch -p1``.
+    """
+    applied: List[Dict[str, Any]] = []
+    if not patch_files:
+        return applied
+    for idx, entry in enumerate(patch_files):
+        local_path = Path(entry["local_path"])
+        raw = local_path.read_bytes()
+        remote_patch = "/workspace/.buildr-patches/patch-{:03d}.patch".format(idx)
+        client.upload_bytes(sandbox_id, remote_patch, raw)
+        qpatch = _sh_quote(remote_patch)
+        script = "\n".join(
+            [
+                "set -euo pipefail",
+                "cd /workspace",
+                "if command -v git >/dev/null 2>&1; then",
+                "  git apply --whitespace=nowarn {p} || git apply --3way --whitespace=nowarn {p} || patch -p1 --batch --forward -i {p}".format(
+                    p=qpatch
+                ),
+                "else",
+                "  patch -p1 --batch --forward -i {p}".format(p=qpatch),
+                "fi",
+                "rm -f {p}".format(p=qpatch),
+            ]
+        )
+        res = client.execute(
+            sandbox_id,
+            encode_shell_script(script),
+            working_dir="/workspace",
+            timeout_ms=60000,
+        )
+        if res.get("exit_code", res.get("exitCode", 1)) != 0:
+            err_msg = (res.get("stderr") or res.get("stdout") or "apply failed").strip()
+            hint = (
+                " (hint: retry with --rust-verify-strategy per_worker to isolate each coding worker's patch)"
+                if len(patch_files) > 1
+                else ""
+            )
+            raise SandboxApiError(
+                "Failed to apply patch {} in cloud sandbox {}: {}{}".format(
+                    entry.get("name") or local_path.name,
+                    sandbox_id,
+                    err_msg[:360],
+                    hint,
+                ),
+                code="PATCH_APPLY_FAILED",
+                outcome_unknown=False,
+            )
+        applied.append(
+            dict(
+                name=entry.get("name") or local_path.name,
+                local_path=str(local_path),
+                sha256=entry.get("sha256") or hashlib.sha256(raw).hexdigest(),
+                bytes=len(raw),
+            )
+        )
+    return applied
+
+
 def _run_one_build_worker(
     store,
     client,
@@ -1557,6 +1649,32 @@ def _run_one_build_worker(
         if not sandbox_slot.get("sync_bytes_accounted"):
             sync_bytes = int(sync_info.get("uploaded_bytes", 0))
             sandbox_slot["sync_bytes_accounted"] = True
+
+    # 1b. Apply optional coding/fix patches inside cloud /workspace (never touches local checkout!)
+    patch_files = definition.get("patch_files") or []
+    if patch_files and not sandbox_slot.get("patches_applied"):
+        try:
+            applied = _apply_patches_in_sandbox(client, sb_id, patch_files)
+            sandbox_slot["patches_applied"] = True
+            sandbox_slot["applied_patches"] = applied
+        except SandboxApiError as err:
+            state = "uncertain" if err.outcome_unknown else "failed"
+            _append_log(log_path, err.message + "\n")
+            store.update_worker(
+                swarm_id,
+                wid,
+                state=state,
+                finished=time.time(),
+                reason=err.message[:500],
+            )
+            return dict(
+                worker_id=wid,
+                state=state,
+                sync_bytes=sync_bytes,
+                sync_mode=sync_mode_used,
+                artifacts=[],
+                patch_apply_failed=True,
+            )
 
     if store.is_cancel_requested(swarm_id):
         store.update_worker(
@@ -1977,6 +2095,16 @@ def _run_build_swarm_body(store, client, swarm_id, poll_interval=DEFAULT_POLL_IN
             accounting["test_runner_used"] = ",".join(sorted(test_runners_used))
         if sccache_used:
             accounting["sccache_enabled"] = True
+        if definition.get("patch_files"):
+            accounting["patch_verification"] = dict(
+                patch_count=len(definition["patch_files"]),
+                parent_swarm_id=definition.get("parent_swarm_id") or "",
+                patches=[
+                    dict(name=p["name"], sha256=p["sha256"][:12], bytes=p["bytes"])
+                    for p in definition["patch_files"]
+                ],
+                verified=(final_state == "succeeded"),
+            )
         src = swarm.get("source") or {}
         if definition.get("track_source"):
             finished_src = capture_source(definition["cwd"])
@@ -2501,6 +2629,18 @@ def control(
             _run_fix_swarm_body(
                 store, sandbox_client, swarm_id, poll_interval=poll_interval
             )
+        elif row["mode"] == "code":
+            from . import coding_swarms
+
+            coding_swarms.run_code_swarm_body(
+                store, sandbox_client, swarm_id, poll_interval=poll_interval
+            )
+        elif row["mode"] == "fleet":
+            from . import coding_swarms
+
+            coding_swarms.run_fleet_swarm_body(
+                store, sandbox_client, swarm_id, poll_interval=poll_interval
+            )
         else:
             _run_build_swarm_body(
                 store, sandbox_client, swarm_id, poll_interval=poll_interval
@@ -2654,6 +2794,28 @@ def cancel_swarm(store, swarm_id, client=None):
 
     store.request_cancel(swarm_id)
     swarm = store.get_swarm(swarm_id)
+    # Propagate cancel request to active child swarms immediately even while parent controller is alive
+    if swarm["mode"] == "fleet":
+        for w in swarm["workers"]:
+            cid = (w.get("diagnostics") or {}).get("child_swarm_id") or w.get(
+                "sandbox_id"
+            )
+            if cid and len(str(cid)) == 12:
+                try:
+                    store.request_cancel(str(cid))
+                except ValueError:
+                    pass
+    elif swarm["mode"] == "code":
+        acc = swarm.get("accounting") or {}
+        vids = list(acc.get("rust_verify_swarm_ids") or [])
+        if acc.get("rust_verify_swarm_id") and acc["rust_verify_swarm_id"] not in vids:
+            vids.append(acc["rust_verify_swarm_id"])
+        for vid in vids:
+            if vid and len(str(vid)) == 12:
+                try:
+                    store.request_cancel(str(vid))
+                except ValueError:
+                    pass
     if swarm["controller_alive"]:
         return swarm
 
@@ -2664,7 +2826,31 @@ def cancel_swarm(store, swarm_id, client=None):
 
     uncertain = False
     stopped_sandboxes = set()
-    if swarm["mode"] == "fix" and swarm.get("managed_swarm_id"):
+    if swarm["mode"] == "fleet":
+        child_ids = []
+        for w in swarm["workers"]:
+            cid = (w.get("diagnostics") or {}).get("child_swarm_id") or w.get(
+                "sandbox_id"
+            )
+            if cid and len(str(cid)) == 12:
+                child_ids.append(str(cid))
+        for cid in sorted(set(child_ids)):
+            try:
+                res = cancel_swarm(store, cid, client=sandbox_client)
+                if res["state"] == "uncertain":
+                    uncertain = True
+            except ValueError:
+                pass
+        for w in swarm["workers"]:
+            if w["state"] not in WORKER_TERMINAL:
+                store.update_worker(
+                    swarm_id,
+                    w["worker_id"],
+                    state="cancelled",
+                    finished=time.time(),
+                    reason="Fleet cancelled",
+                )
+    elif swarm["mode"] in ("fix", "code") and swarm.get("managed_swarm_id"):
         try:
             sandbox_client.cancel_managed_swarm(
                 swarm["managed_swarm_id"], stop_sandboxes=True
@@ -2672,6 +2858,17 @@ def cancel_swarm(store, swarm_id, client=None):
         except SandboxApiError as err:
             if err.outcome_unknown:
                 uncertain = True
+        acc = swarm.get("accounting") or {}
+        vids = list(acc.get("rust_verify_swarm_ids") or [])
+        if acc.get("rust_verify_swarm_id") and acc["rust_verify_swarm_id"] not in vids:
+            vids.append(acc["rust_verify_swarm_id"])
+        for vid in vids:
+            try:
+                vres = cancel_swarm(store, vid, client=sandbox_client)
+                if vres["state"] == "uncertain":
+                    uncertain = True
+            except ValueError:
+                pass
     else:
         for w in swarm["workers"]:
             if w["state"] in WORKER_TERMINAL:
@@ -2740,10 +2937,65 @@ def reconcile_swarm(store, swarm_id, client=None):
     definition = swarm["definition"]
     sandbox_client = client or SandboxClient(base_url=definition.get("base_url"))
 
-    if swarm["mode"] == "fix" and swarm.get("managed_swarm_id"):
+    if swarm["mode"] == "fleet":
+        child_ids = {}
+        for w in swarm["workers"]:
+            cid = (w.get("diagnostics") or {}).get("child_swarm_id") or w.get(
+                "sandbox_id"
+            )
+            if cid and len(str(cid)) == 12:
+                child_ids[w["worker_id"]] = str(cid)
+        for wid, cid in child_ids.items():
+            try:
+                child = reconcile_swarm(store, cid, client=sandbox_client)
+                cstate = child["state"] if child["state"] in WORKER_TERMINAL else "running"
+                store.update_worker(
+                    swarm_id,
+                    wid,
+                    state=cstate,
+                    finished=time.time() if cstate in WORKER_TERMINAL else None,
+                    reason=child.get("reason") or "",
+                )
+            except ValueError:
+                pass
+        refreshed = store.get_swarm(swarm_id)
+        w_states = [w["state"] for w in refreshed["workers"]]
+        if all(s in WORKER_TERMINAL for s in w_states):
+            final = (
+                "uncertain"
+                if any(s == "uncertain" for s in w_states)
+                else (
+                    "succeeded"
+                    if all(s == "succeeded" for s in w_states)
+                    else (
+                        "cancelled"
+                        if any(s == "cancelled" for s in w_states)
+                        and not any(s == "failed" for s in w_states)
+                        else "failed"
+                    )
+                )
+            )
+            store.update_swarm(
+                swarm_id,
+                state=final,
+                finished=time.time(),
+                reason="" if final == "succeeded" else "Reconciled fleet: " + final,
+            )
+        return store.get_swarm(swarm_id)
+
+    if swarm["mode"] in ("fix", "code") and swarm.get("managed_swarm_id"):
         managed_id = swarm["managed_swarm_id"]
         remote = sandbox_client.get_managed_swarm(managed_id)
         _sync_managed_workers(store, sandbox_client, swarm_id, managed_id, remote)
+        acc = swarm.get("accounting") or {}
+        vids = list(acc.get("rust_verify_swarm_ids") or [])
+        if acc.get("rust_verify_swarm_id") and acc["rust_verify_swarm_id"] not in vids:
+            vids.append(acc["rust_verify_swarm_id"])
+        for vid in vids:
+            try:
+                reconcile_swarm(store, vid, client=sandbox_client)
+            except ValueError:
+                pass
         rstatus = str(remote.get("status") or "").lower()
         if rstatus in _MANAGED_TERMINAL:
             patches = []
@@ -2968,6 +3220,8 @@ def format_pool_overview_lines(overview):
 
 def doctor(cwd=None, base_url=None, api_key=None):
     """Explicit read-only preflight check for StateSet Sandbox connectivity & Cargo workspace."""
+    from .rex import detect_rex_env
+
     cfg = resolve_config(base_url=base_url, api_key=api_key)
     report = dict(
         base_url=cfg["base_url"],
@@ -2977,6 +3231,7 @@ def doctor(cwd=None, base_url=None, api_key=None):
         rust_template_available=None,
         warm_pool=None,
         workspace=None,
+        rex=detect_rex_env(),
         errors=[],
     )
     client = SandboxClient(
@@ -3108,6 +3363,69 @@ def format_swarm_lines(swarm):
         )
     if swarm.get("managed_swarm_id"):
         lines.append("Managed Swarm ID: " + swarm["managed_swarm_id"])
+    if acc.get("provider") or acc.get("preset"):
+        meta = []
+        if acc.get("preset"):
+            meta.append("preset=" + str(acc["preset"]))
+        if acc.get("provider"):
+            meta.append("provider=" + str(acc["provider"]))
+        lines.append("Coding Swarm: " + " | ".join(meta))
+    if acc.get("awaiting_approval"):
+        lines.append(
+            "Wave Gate: AWAITING APPROVAL (run `buildr swarm approve {}`)".format(
+                swarm["id"]
+            )
+        )
+    if isinstance(acc.get("rust_verification"), dict):
+        rv = acc["rust_verification"]
+        if rv.get("strategy") == "per_worker" and isinstance(rv.get("per_worker"), dict):
+            breakdown = ", ".join(
+                "{}={}".format(wid, info.get("state", "?"))
+                for wid, info in sorted(rv["per_worker"].items())[:8]
+            )
+            lines.append(
+                "Rust Verification (per_worker): {}/{} verified ({}) [{}]".format(
+                    rv.get("patches_verified", 0),
+                    rv.get("patches_total", len(rv["per_worker"])),
+                    rv.get("state", "?"),
+                    breakdown,
+                )
+            )
+        else:
+            lines.append(
+                "Rust Verification: {} ({}, {} patch(es) verified in sandbox-rust)".format(
+                    rv.get("swarm_id", "?"),
+                    rv.get("state", "?"),
+                    rv.get("patches_verified", 0),
+                )
+            )
+    elif acc.get("rust_verify_swarm_id"):
+        lines.append(
+            "Rust Verification: {} (running)".format(acc["rust_verify_swarm_id"])
+        )
+    if isinstance(acc.get("patch_verification"), dict):
+        pv = acc["patch_verification"]
+        lines.append(
+            "Patches verified in cloud: {} patch(es) (verified={}{})".format(
+                pv.get("patch_count", 0),
+                pv.get("verified", False),
+                (
+                    ", from=" + pv["parent_swarm_id"]
+                    if pv.get("parent_swarm_id")
+                    else ""
+                ),
+            )
+        )
+    if isinstance(acc.get("fleet_summary"), dict):
+        fs = acc["fleet_summary"]
+        lines.append(
+            "Fleet: {} repo(s) ({} ok, {} fail, {} patches collected)".format(
+                fs.get("total_repos", 0),
+                fs.get("succeeded", 0),
+                fs.get("failed", 0),
+                fs.get("total_patches", 0),
+            )
+        )
     if swarm.get("reason"):
         lines.append("Reason: " + swarm["reason"])
     for w in swarm.get("workers") or []:
@@ -3147,15 +3465,47 @@ def format_swarm_lines(swarm):
                 )
             )
     if swarm.get("patches"):
+        patch_title = (
+            "Collected patches"
+            if swarm.get("mode") in ("code", "fleet")
+            else "Fix patches"
+        )
         lines.append(
-            "Fix patches ({}; inspect before applying with git apply):".format(
-                len(swarm["patches"])
+            "{} ({}; inspect with `buildr swarm patches {} --check` before git apply):".format(
+                patch_title, len(swarm["patches"]), swarm["id"]
             )
         )
         for p in swarm["patches"][:10]:
+            repo_tag = "[{}] ".format(p["repo_id"]) if p.get("repo_id") else ""
             lines.append(
-                "  {} -> {} ({} B, sha256:{})".format(
-                    p["worker_id"], p["local_path"], p["bytes"], p["sha256"][:12]
+                "  {}{} -> {} ({} B, sha256:{})".format(
+                    repo_tag,
+                    p["worker_id"],
+                    p["local_path"],
+                    p["bytes"],
+                    p["sha256"][:12],
                 )
             )
     return lines
+
+
+# Re-export unified coding swarm, patch-verify, and multi-repo fleet operations
+from .coding_swarms import (  # noqa: E402
+    VALID_CODING_PRESETS,
+    VALID_EGRESS_PROFILES,
+    VALID_FLEET_KINDS,
+    VALID_SIDECAR_SERVICES,
+    analyze_coding_dag,
+    approve_swarm_wave,
+    create_code_swarm,
+    create_fleet_swarm,
+    create_swarm_pr,
+    create_verify_swarm,
+    inspect_swarm_patches,
+    list_coding_presets,
+    plan_coding_swarm,
+    steer_swarm,
+    validate_code_spec,
+    validate_fleet_spec,
+    validate_verify_spec,
+)

@@ -344,7 +344,7 @@ class CloudRustSwarmTests(unittest.TestCase):
 
     def test_cancellation_stops_remote_process_and_sandboxes(self):
         with MockSandboxServer(enable_snapshots=False, enable_repo_caches=False) as srv:
-            srv.state.process_delay = 0.6
+            srv.state.process_delay = 2.5
             client = SandboxClient(base_url=srv.url, api_key="sk-mock-stateset")
             store = SwarmStore(self.state_dir)
             try:

@@ -209,7 +209,23 @@ def poll_read(reader, key, now, retain=True):
     return value
 
 
-def main(screen, cwd):
+def resolve_initial_view(view):
+    if isinstance(view, int):
+        return view if 0 <= view <= 16 else 0
+    raw = str(view or '0').strip().lower()
+    aliases = {'jobs': 0, 'swarms': 16, 'cloud': 16, 'plans': 7, 'health': 11}
+    if raw in aliases:
+        return aliases[raw]
+    try:
+        parsed = int(raw)
+        if 0 <= parsed <= 16:
+            return parsed
+    except ValueError:
+        pass
+    raise ValueError('Unknown TUI view (use 0..16, jobs, or swarms): ' + str(view))
+
+
+def main(screen, cwd, initial_view=0):
     layout, layout_notice = load_layout()
     focus_mode, focus_render = layout.focused, False
     def draw(screen, y, x, text, attr=0):
@@ -278,7 +294,7 @@ def main(screen, cwd):
     submission_view,submission_rows=SubmissionView(),()
     sampler = ProcessSampler()
     processes = []
-    view = 0
+    view = resolve_initial_view(initial_view)
     selected_id = None
     details_view = DetailsView()
     process_read=SnapshotRead(lambda key: sampler.sample(),interval=1,submit=submit_read,label='processes')
@@ -637,7 +653,7 @@ def main(screen, cwd):
                         draw(screen,log_top+1+index,0,line)
                 elif view == 16:
                     from .swarm_builds import format_pool_overview_lines, format_swarm_lines
-                    draw(screen, log_top - 1, 0, 'CLOUD RUST SWARMS | 0 local CPU/RAM slots reserved | j/k swarm | PgUp/Dn scroll', curses.A_BOLD)
+                    draw(screen, log_top - 1, 0, 'CLOUD CODING & RUST SWARMS | 0 local CPU/RAM slots | j/k swarm | a approve | c cancel | r reconcile', curses.A_BOLD)
                     draw(screen, log_top, 0, tool_status)
                     pool_lines = format_pool_overview_lines(swarm_pool)
                     lines = list(pool_lines)
@@ -648,7 +664,7 @@ def main(screen, cwd):
                     elif tool_data is not None:
                         if lines:
                             lines.append('')
-                        lines.append('No cloud swarms yet. Use buildr swarm run or MCP buildr_swarm_submit.')
+                        lines.append('No cloud swarms yet. Use buildr swarm code, buildr swarm fleet, or buildr swarm run.')
                     lines = [part for line in lines for part in (textwrap.wrap(line, max(1, width - 1)) or [''])]
                     visible = max(1, height - log_top - 4)
                     swarm_offset = min(max(0, swarm_offset), max(0, len(lines) - visible))
@@ -861,13 +877,18 @@ def main(screen, cwd):
                     swarm_offset=100000
                 elif key==ord('v'):
                     view=0
-                elif not compact and swarm_rows and key in (ord('c'),ord('r')):
+                elif not compact and swarm_rows and key in (ord('a'),ord('c'),ord('r')):
                     from . import swarm_builds
                     from .swarm_store import SwarmStore
                     handle=swarm_rows[swarm_index]['id']
                     sw_store=None
                     try:
-                        if key==ord('c'):
+                        if key==ord('a'):
+                            if prompt(screen,'Approve wave gate for swarm {}? type yes'.format(handle))=='yes':
+                                sw_store=SwarmStore(store.root,read_only=False)
+                                swarm_builds.approve_swarm_wave(sw_store,handle)
+                                message='Cloud swarm wave gate approved: '+handle
+                        elif key==ord('c'):
                             if prompt(screen,'Cancel cloud swarm {}? type yes'.format(handle))=='yes':
                                 sw_store=SwarmStore(store.root,read_only=False)
                                 swarm_builds.cancel_swarm(sw_store,handle)
@@ -1431,7 +1452,8 @@ def main(screen, cwd):
             store.close()
 
 
-def launch(cwd):
+def launch(cwd, view=0):
+    initial = resolve_initial_view(view)
     if not sys.stdin.isatty() or not sys.stdout.isatty() or os.environ.get('TERM') in (None, '', 'dumb'):
-        raise ValueError('Open a Ghostty/Herdr terminal to use the TUI; use status --json from an agent tool')
-    curses.wrapper(main, Path(cwd).expanduser().resolve())
+        raise ValueError('Open a Ghostty/Herdr/tmux/Rex terminal to use the TUI; use status --json from an agent tool')
+    curses.wrapper(main, Path(cwd).expanduser().resolve(), initial)
