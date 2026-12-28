@@ -140,11 +140,15 @@ class TUISwarmViewTests(unittest.TestCase):
             )
         )
         joined = "\n".join(lines)
-        self.assertIn("3 ready, 0 creating, 0 claimed (3 total across 2 profiles)", joined)
+        self.assertIn(
+            "3 ready, 0 creating, 0 claimed (3 total across 2 profiles)", joined
+        )
         self.assertIn("hits=4 misses=1 (80%)", joined)
         self.assertIn("2vCPU/4Gi 1/2, 4vCPU/8Gi 0/0", joined)
 
-    def test_format_swarm_lines_renders_coding_wave_gate_per_worker_rust_and_fleet(self):
+    def test_format_swarm_lines_renders_coding_wave_gate_per_worker_rust_and_fleet(
+        self,
+    ):
         self.assertEqual(tui.resolve_initial_view("swarms"), 16)
         self.assertEqual(tui.resolve_initial_view("cloud"), 16)
         code_sample = dict(
@@ -156,7 +160,13 @@ class TUISwarmViewTests(unittest.TestCase):
             elapsed_seconds=5.5,
             worker_total=2,
             worker_counts=dict(
-                succeeded=1, failed=0, running=1, provisioning=0, syncing=0, pending=0, uncertain=0
+                succeeded=1,
+                failed=0,
+                running=1,
+                provisioning=0,
+                syncing=0,
+                pending=0,
+                uncertain=0,
             ),
             managed_swarm_id="swm_abc123",
             reason="",
@@ -190,9 +200,17 @@ class TUISwarmViewTests(unittest.TestCase):
             ],
         )
         rendered = "\n".join(swarm_builds.format_swarm_lines(code_sample))
-        self.assertIn("Coding Swarm: preset=feature-ship | provider=claude-code", rendered)
-        self.assertIn("Wave Gate: AWAITING APPROVAL (run `buildr swarm approve code12345678`)", rendered)
-        self.assertIn("Rust Verification (per_worker): 1/2 verified (failed) [task-1=succeeded, task-2=failed]", rendered)
+        self.assertIn(
+            "Coding Swarm: preset=feature-ship | provider=claude-code", rendered
+        )
+        self.assertIn(
+            "Wave Gate: AWAITING APPROVAL (run `buildr swarm approve code12345678`)",
+            rendered,
+        )
+        self.assertIn(
+            "Rust Verification (per_worker): 1/2 verified (failed) [task-1=succeeded, task-2=failed]",
+            rendered,
+        )
         self.assertIn("buildr swarm patches code12345678 --check", rendered)
 
         fleet_sample = dict(
@@ -204,21 +222,31 @@ class TUISwarmViewTests(unittest.TestCase):
             elapsed_seconds=18.2,
             worker_total=2,
             worker_counts=dict(
-                succeeded=2, failed=0, running=0, provisioning=0, syncing=0, pending=0, uncertain=0
+                succeeded=2,
+                failed=0,
+                running=0,
+                provisioning=0,
+                syncing=0,
+                pending=0,
+                uncertain=0,
             ),
             reason="",
             cache_info={},
             accounting=dict(
                 cloud_vcpus_per_worker="4",
                 cloud_memory_per_worker="8Gi",
-                fleet_summary=dict(total_repos=2, succeeded=2, failed=0, total_patches=3),
+                fleet_summary=dict(
+                    total_repos=2, succeeded=2, failed=0, total_patches=3
+                ),
             ),
             workers=[],
             artifacts=[],
             patches=[],
         )
         fleet_text = "\n".join(swarm_builds.format_swarm_lines(fleet_sample))
-        self.assertIn("Fleet: 2 repo(s) (2 ok, 0 fail, 3 patches collected)", fleet_text)
+        self.assertIn(
+            "Fleet: 2 repo(s) (2 ok, 0 fail, 3 patches collected)", fleet_text
+        )
 
 
 if __name__ == "__main__":

@@ -340,7 +340,9 @@ class SwarmMCPAndCLITests(unittest.TestCase):
         planned = json.loads(plan_nx.stdout)
         self.assertEqual(planned["test_runner"], "nextest")
         self.assertEqual(planned["sccache"], "on")
-        self.assertEqual(planned["workers"][0]["command"][:3], ["cargo", "nextest", "run"])
+        self.assertEqual(
+            planned["workers"][0]["command"][:3], ["cargo", "nextest", "run"]
+        )
 
         run_res = run_cli(
             "swarm",
@@ -370,7 +372,13 @@ class SwarmMCPAndCLITests(unittest.TestCase):
         self.assertTrue(json.loads(logs_res.stdout)["available"])
 
     def test_swarm_cli_literals_stay_in_sync_with_runtime_constants(self):
-        from agent_builds import coding_swarms, rex, rust_workspace, swarm_builds, swarm_cli
+        from agent_builds import (
+            coding_swarms,
+            rex,
+            rust_workspace,
+            swarm_builds,
+            swarm_cli,
+        )
 
         self.assertEqual(swarm_cli._VALID_ACTIONS, rust_workspace.VALID_ACTIONS)
         self.assertEqual(swarm_cli._VALID_SHARD_MODES, rust_workspace.VALID_SHARD_MODES)
@@ -390,7 +398,9 @@ class SwarmMCPAndCLITests(unittest.TestCase):
         self.assertEqual(swarm_cli._VALID_EGRESS, coding_swarms.VALID_EGRESS_PROFILES)
         self.assertEqual(swarm_cli._VALID_EFFORTS, coding_swarms.VALID_EFFORTS)
         self.assertEqual(swarm_cli._VALID_AGENT_MODES, coding_swarms.VALID_AGENT_MODES)
-        self.assertEqual(swarm_cli._VALID_SIDECARS, coding_swarms.VALID_SIDECAR_SERVICES)
+        self.assertEqual(
+            swarm_cli._VALID_SIDECARS, coding_swarms.VALID_SIDECAR_SERVICES
+        )
         self.assertEqual(swarm_cli._VALID_FLEET_KINDS, coding_swarms.VALID_FLEET_KINDS)
         self.assertEqual(
             swarm_cli._VALID_RUST_VERIFY_STRATEGIES,

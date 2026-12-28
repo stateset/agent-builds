@@ -158,7 +158,11 @@ CODING_PRESETS: Dict[str, Dict[str, Any]] = {
                 "id": "threat-synthesis",
                 "role": "threat-model-synthesizer",
                 "prompt": "Correlate findings into attack chains, severity rankings, and concrete hardening patches.",
-                "depends_on": ["auth-tenancy", "injection-secrets", "supply-chain-egress"],
+                "depends_on": [
+                    "auth-tenancy",
+                    "injection-secrets",
+                    "supply-chain-egress",
+                ],
                 "effort": "xhigh",
                 "egress_profile": "none",
             },
@@ -681,16 +685,12 @@ def validate_code_spec(spec):
                 raise ValueError(
                     'Worker "{}" verify_command must be a single line'.format(wid)
                 )
-            w_fix_attempts = int(
-                item.get("max_fix_attempts", default_max_fix_attempts)
-            )
+            w_fix_attempts = int(item.get("max_fix_attempts", default_max_fix_attempts))
             if not 0 <= w_fix_attempts <= 5:
                 raise ValueError(
                     'Worker "{}" max_fix_attempts must be 0..5'.format(wid)
                 )
-            w_timeout = int(
-                item.get("timeout_seconds", resources["timeout_seconds"])
-            )
+            w_timeout = int(item.get("timeout_seconds", resources["timeout_seconds"]))
             if not 10 <= w_timeout <= 86400:
                 raise ValueError(
                     'Worker "{}" timeout_seconds must be 10..86400'.format(wid)
@@ -700,7 +700,11 @@ def validate_code_spec(spec):
                 name="{} ({})".format(role, w_provider)[:128],
                 role=role,
                 prompt=prompt,
-                depends_on=[str(d).strip() for d in (item.get("depends_on") or []) if str(d).strip()],
+                depends_on=[
+                    str(d).strip()
+                    for d in (item.get("depends_on") or [])
+                    if str(d).strip()
+                ],
                 provider=w_provider,
                 egress_profile=w_egress,
                 timeout_seconds=w_timeout,
@@ -848,7 +852,9 @@ def validate_code_spec(spec):
     else:
         raise ValueError("Coding swarm requires preset, workers, or task")
 
-    dag = analyze_coding_dag(normalized_workers, max_concurrency=resources["max_workers"])
+    dag = analyze_coding_dag(
+        normalized_workers, max_concurrency=resources["max_workers"]
+    )
 
     # Closed-loop Cloud Rust Build Verification config
     raw_auto_rust = spec.get("auto_verify_rust", False)
@@ -915,9 +921,7 @@ def validate_code_spec(spec):
             timeout_seconds=int(
                 spec.get("rust_timeout_seconds", resources["timeout_seconds"])
             ),
-            require_rust_verification=bool(
-                spec.get("require_rust_verification", True)
-            ),
+            require_rust_verification=bool(spec.get("require_rust_verification", True)),
             verify_without_patches=bool(spec.get("verify_without_patches", False)),
         )
         # Validate build spec shape offline now so invalid packages/cpus fail early
@@ -1293,10 +1297,14 @@ def validate_fleet_spec(spec):
             raise ValueError("repos[{}] must be an object or path string".format(idx))
         raw_cwd = item.get("cwd")
         if not isinstance(raw_cwd, str) or not raw_cwd or "\0" in raw_cwd:
-            raise ValueError("repos[{}].cwd must be an existing absolute directory".format(idx))
+            raise ValueError(
+                "repos[{}].cwd must be an existing absolute directory".format(idx)
+            )
         root = Path(raw_cwd).expanduser()
         if not root.is_absolute() or not root.is_dir():
-            raise ValueError("repos[{}].cwd must be an existing absolute directory".format(idx))
+            raise ValueError(
+                "repos[{}].cwd must be an existing absolute directory".format(idx)
+            )
         root = root.resolve()
         check_cwd(root)
         cwd = str(root)
@@ -1346,7 +1354,8 @@ def validate_fleet_spec(spec):
             child_spec = {
                 k: v
                 for k, v in merged.items()
-                if k not in ("id", "kind", "action", "test_runner", "sccache", "cache_mode")
+                if k
+                not in ("id", "kind", "action", "test_runner", "sccache", "cache_mode")
             }
             if kind == "code+rust":
                 child_spec["auto_verify_rust"] = True
@@ -1759,7 +1768,10 @@ def run_code_swarm_body(store, client, swarm_id, poll_interval=2.5):
                         swarm_id
                     ),
                 )
-            elif rstatus != "awaiting_approval" and last_gate_state == "awaiting_approval":
+            elif (
+                rstatus != "awaiting_approval"
+                and last_gate_state == "awaiting_approval"
+            ):
                 last_gate_state = rstatus
                 cur = store.get_swarm(swarm_id)
                 cur_acc = dict(cur.get("accounting") or {})
@@ -1927,8 +1939,9 @@ def run_code_swarm_body(store, client, swarm_id, poll_interval=2.5):
                     failed_wids = [
                         w for w, e in per_worker_res.items() if not e["verified"]
                     ]
-                    reason = "Cloud Rust per-worker patch verification failed for: " + ", ".join(
-                        failed_wids[:8]
+                    reason = (
+                        "Cloud Rust per-worker patch verification failed for: "
+                        + ", ".join(failed_wids[:8])
                     )
                 else:
                     reason = ""
@@ -2110,7 +2123,9 @@ def run_fleet_swarm_body(store, client, swarm_id, poll_interval=2.5):
                     rust_ver.get("swarm_id", "?"), rust_ver.get("state", "?")
                 )
             )
-        worker_state = child["state"] if child["state"] in WORKER_TERMINAL else "uncertain"
+        worker_state = (
+            child["state"] if child["state"] in WORKER_TERMINAL else "uncertain"
+        )
         store.update_worker(
             swarm_id,
             rid,
@@ -2165,8 +2180,12 @@ def run_fleet_swarm_body(store, client, swarm_id, poll_interval=2.5):
         states = list(outcomes.values())
         if any(s == "uncertain" for s in states):
             final_state = "uncertain"
-            reason = "One or more fleet repo swarms ended uncertain; inspect and reconcile"
-        elif store.is_cancel_requested(swarm_id) or any(s == "cancelled" for s in states):
+            reason = (
+                "One or more fleet repo swarms ended uncertain; inspect and reconcile"
+            )
+        elif store.is_cancel_requested(swarm_id) or any(
+            s == "cancelled" for s in states
+        ):
             final_state = "cancelled"
             reason = "Fleet cancelled"
         elif states and all(s == "succeeded" for s in states):
@@ -2233,9 +2252,7 @@ def inspect_swarm_patches(store, swarm_id, check=False, save_dir=None):
         exists = src.is_file()
         entry["exists"] = exists
         if dest_dir is not None and exists:
-            prefix = (
-                (entry["repo_id"] + "-") if entry.get("repo_id") else ""
-            )
+            prefix = (entry["repo_id"] + "-") if entry.get("repo_id") else ""
             copied = dest_dir / (prefix + src.name)
             shutil.copy2(str(src), str(copied))
             entry["saved_to"] = str(copied)
@@ -2310,9 +2327,7 @@ def steer_swarm(store, swarm_id, message, worker_id=None, client=None):
     row, managed_id, sandbox_client = _require_managed_swarm(
         store, swarm_id, client=client
     )
-    remote = sandbox_client.steer_managed_swarm(
-        managed_id, msg, worker_id=worker_id
-    )
+    remote = sandbox_client.steer_managed_swarm(managed_id, msg, worker_id=worker_id)
     acc = dict(row.get("accounting") or {})
     history = list(acc.get("steering_history") or [])
     history.append(
@@ -2341,9 +2356,7 @@ def approve_swarm_wave(store, swarm_id, steering_prompt=None, client=None):
     row, managed_id, sandbox_client = _require_managed_swarm(
         store, swarm_id, client=client
     )
-    remote = sandbox_client.approve_managed_swarm(
-        managed_id, steering_prompt=prompt
-    )
+    remote = sandbox_client.approve_managed_swarm(managed_id, steering_prompt=prompt)
     acc = dict(row.get("accounting") or {})
     acc["awaiting_approval"] = False
     approvals = list(acc.get("approved_waves") or [])

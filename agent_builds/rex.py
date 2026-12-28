@@ -169,9 +169,7 @@ def rex_status(timeout=5.0, binary=None, server=None):
             win_args = ["window", "ls", "--json"]
             if env["rex_block"] and not server:
                 win_args = ["window", "ls", "-s", env["rex_block"], "--json"]
-            win_proc = _run_rex(
-                win_args, timeout=timeout, binary=binary, server=server
-            )
+            win_proc = _run_rex(win_args, timeout=timeout, binary=binary, server=server)
             if win_proc.returncode == 0 and win_proc.stdout.strip():
                 win_data = _parse_json_stdout(win_proc, "window ls")
                 if isinstance(win_data, list):
@@ -372,7 +370,7 @@ def generate_init_lua(buildr_bin=None):
     """
     exe = buildr_bin or buildr_executable()[0]
     escaped = str(exe).replace("\\", "\\\\").replace('"', '\\"')
-    return '''-- Buildr Coding & Cloud Rust Build Swarms integration for Rex (~/.config/rex/init.lua)
+    return """-- Buildr Coding & Cloud Rust Build Swarms integration for Rex (~/.config/rex/init.lua)
 -- Actions can be run from the Rex command palette or CLI via `rex do <action> ...`
 local BUILDR = "{buildr}"
 
@@ -491,4 +489,4 @@ rex.action({{
 -- Optional keybindings (uncomment to enable in ~/.config/rex/init.lua):
 -- rex.bind("alt+shift+s", "buildr_swarms_dashboard")
 -- rex.bind("alt+shift+r", "buildr_rust_verify")
-'''.format(buildr=escaped)
+""".format(buildr=escaped)

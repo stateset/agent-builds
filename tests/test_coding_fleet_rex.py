@@ -240,7 +240,9 @@ class CodingFleetAndRexTests(unittest.TestCase):
         )
         self.assertTrue(plan["valid"])
         self.assertEqual(plan["total_workers"], 4)
-        self.assertEqual(plan["waves"], [["design", "test-spec"], ["implement"], ["verify"]])
+        self.assertEqual(
+            plan["waves"], [["design", "test-spec"], ["implement"], ["verify"]]
+        )
         self.assertEqual(plan["cloud_sizing"]["local_cpu_slots_reserved"], 0)
         self.assertTrue(plan["auto_verify_rust"])
         self.assertIsNotNone(plan["rust_verification_plan"])
@@ -415,7 +417,9 @@ class CodingFleetAndRexTests(unittest.TestCase):
         finally:
             store.close()
 
-    def test_multi_repo_fleet_fans_out_coding_and_rust_builds_with_zero_local_slots(self):
+    def test_multi_repo_fleet_fans_out_coding_and_rust_builds_with_zero_local_slots(
+        self,
+    ):
         # Provide a real patch for py_repo (app.py) and rust_repo (src/lib.rs)
         def _patch_for_base(body, st):
             base_sb = st.sandboxes.get(body.get("base_sandbox_id") or "")
@@ -459,8 +463,18 @@ class CodingFleetAndRexTests(unittest.TestCase):
                 swarm_builds.validate_fleet_spec(
                     dict(
                         repos=[
-                            dict(cwd=str(self.rust_repo), kind="code+rust", task="Fix", budget_usd=4.0),
-                            dict(cwd=str(self.py_repo), kind="code", task="Fix", budget_usd=4.0),
+                            dict(
+                                cwd=str(self.rust_repo),
+                                kind="code+rust",
+                                task="Fix",
+                                budget_usd=4.0,
+                            ),
+                            dict(
+                                cwd=str(self.py_repo),
+                                kind="code",
+                                task="Fix",
+                                budget_usd=4.0,
+                            ),
                         ],
                         fleet_budget_usd=5.0,
                     )
@@ -558,7 +572,9 @@ class CodingFleetAndRexTests(unittest.TestCase):
             self.assertTrue(watched["launched"])
             self.assertEqual(watched["placement"], "window")
             self.assertEqual(watched["block_id"], "blk-win-9")
-            self.assertEqual(watched["command"][-3:], ["swarm", "watch", "abcdef012345"])
+            self.assertEqual(
+                watched["command"][-3:], ["swarm", "watch", "abcdef012345"]
+            )
 
             cap = rex.capture_block("blk-split-7", lines=20)
             self.assertTrue(cap["untrusted_output"])
@@ -639,14 +655,19 @@ class CodingFleetAndRexTests(unittest.TestCase):
         self.assertEqual(sub["structuredContent"]["result"]["mode"], "code")
 
         # Idempotent replay returns identical swarm_id
-        sub_replay = self._call(proc, "buildr_swarm_code", code_args, req_id=7)["result"]
+        sub_replay = self._call(proc, "buildr_swarm_code", code_args, req_id=7)[
+            "result"
+        ]
         self.assertEqual(sub_replay["structuredContent"]["result"]["swarm_id"], code_id)
 
         deadline = time.monotonic() + 15.0
         waited = None
         while time.monotonic() < deadline:
             waited = self._call(
-                proc, "buildr_swarm_wait", dict(swarm_ids=[code_id], timeout=2), req_id=8
+                proc,
+                "buildr_swarm_wait",
+                dict(swarm_ids=[code_id], timeout=2),
+                req_id=8,
             )["result"]["structuredContent"]
             if waited["complete"]:
                 break
@@ -677,7 +698,10 @@ class CodingFleetAndRexTests(unittest.TestCase):
         deadline = time.monotonic() + 15.0
         while time.monotonic() < deadline:
             vw = self._call(
-                proc, "buildr_swarm_wait", dict(swarm_ids=[ver_id], timeout=2), req_id=11
+                proc,
+                "buildr_swarm_wait",
+                dict(swarm_ids=[ver_id], timeout=2),
+                req_id=11,
             )["result"]["structuredContent"]
             if vw["complete"]:
                 break
@@ -737,7 +761,9 @@ class CodingFleetAndRexTests(unittest.TestCase):
         self.assertEqual(submitted["rex"]["block_id"], "blk-split-7")
 
         # watch until done
-        watch_res = self._run_cli("swarm", "watch", code_id, "--interval", "0.2", "--json")
+        watch_res = self._run_cli(
+            "swarm", "watch", code_id, "--interval", "0.2", "--json"
+        )
         self.assertEqual(watch_res.returncode, 0, watch_res.stderr)
         watched = json.loads(watch_res.stdout)
         self.assertEqual(watched["state"], "succeeded")
@@ -769,7 +795,9 @@ class CodingFleetAndRexTests(unittest.TestCase):
         self.assertEqual(rs.returncode, 0, rs.stderr)
         self.assertTrue(json.loads(rs.stdout)["connected"])
 
-        rd = self._run_cli("swarm", "rex", "dashboard", "--cwd", str(self.rust_repo), "--json")
+        rd = self._run_cli(
+            "swarm", "rex", "dashboard", "--cwd", str(self.rust_repo), "--json"
+        )
         self.assertEqual(rd.returncode, 0, rd.stderr)
         self.assertEqual(json.loads(rd.stdout)["block_id"], "blk-win-9")
 

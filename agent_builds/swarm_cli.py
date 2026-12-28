@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import sys
 import time
+from typing import Any, Dict
 
 # Kept as lightweight literals so ``buildr --help`` and ``buildr run`` never
 # import ``swarm_builds``, ``swarm_store``, or ``store`` while building parsers.
@@ -197,7 +198,9 @@ def add_parser(subparsers):
         help="Optional sidecar service to provision (repeatable)",
     )
     code.add_argument("--require-wave-approval", action="store_true")
-    code.add_argument("--wave-gate", dest="wave_gates", type=int, action="append", default=[])
+    code.add_argument(
+        "--wave-gate", dest="wave_gates", type=int, action="append", default=[]
+    )
     code.add_argument("--verify-command", help="In-agent deterministic verify oracle")
     code.add_argument("--max-fix-attempts", type=int, default=_DEFAULT_FIX_ATTEMPTS)
     code.add_argument("--no-collect-patches", action="store_true")
@@ -207,11 +210,15 @@ def add_parser(subparsers):
         action="store_true",
         help="Automatically verify collected patches in isolated sandbox-rust pods (0 local CPU slots)",
     )
-    code.add_argument("--rust-cwd", help="Optional Cargo workspace root if nested inside --cwd")
+    code.add_argument(
+        "--rust-cwd", help="Optional Cargo workspace root if nested inside --cwd"
+    )
     code.add_argument(
         "--rust-action", choices=list(_VALID_VERIFY_ACTIONS), default="verify"
     )
-    code.add_argument("--rust-package", dest="rust_packages", action="append", default=[])
+    code.add_argument(
+        "--rust-package", dest="rust_packages", action="append", default=[]
+    )
     code.add_argument("--rust-max-workers", type=int, default=_DEFAULT_MAX_WORKERS)
     code.add_argument(
         "--rust-test-runner", choices=list(_VALID_TEST_RUNNERS), default="auto"
@@ -254,9 +261,7 @@ def add_parser(subparsers):
         action="store_true",
         help="Explicitly open a live Rex watcher pane for the submitted coding swarm (implies --detach)",
     )
-    code.add_argument(
-        "--rex-split", choices=list(_VALID_REX_SPLITS), default="right"
-    )
+    code.add_argument("--rex-split", choices=list(_VALID_REX_SPLITS), default="right")
     code.add_argument("--json", action="store_true")
 
     # fleet (Multi-repo coding + Cloud Rust build fan-out)
@@ -318,9 +323,7 @@ def add_parser(subparsers):
         action="store_true",
         help="Explicitly open a live Rex watcher pane for the fleet (implies --detach)",
     )
-    fleet.add_argument(
-        "--rex-split", choices=list(_VALID_REX_SPLITS), default="right"
-    )
+    fleet.add_argument("--rex-split", choices=list(_VALID_REX_SPLITS), default="right")
     fleet.add_argument("--json", action="store_true")
 
     # fanout (Unified one-command fan-out: coding agents + Cloud Rust builds in sandboxes)
@@ -362,11 +365,17 @@ def add_parser(subparsers):
     fanout.add_argument("--max-parallel-repos", type=int, default=4)
     fanout.add_argument("--verify-command")
     fanout.add_argument("--max-fix-attempts", type=int, default=_DEFAULT_FIX_ATTEMPTS)
-    fanout.add_argument("--no-verify-rust", action="store_true", help="Skip automatic Cloud Rust verification")
+    fanout.add_argument(
+        "--no-verify-rust",
+        action="store_true",
+        help="Skip automatic Cloud Rust verification",
+    )
     fanout.add_argument(
         "--rust-action", choices=list(_VALID_VERIFY_ACTIONS), default="verify"
     )
-    fanout.add_argument("--rust-package", dest="rust_packages", action="append", default=[])
+    fanout.add_argument(
+        "--rust-package", dest="rust_packages", action="append", default=[]
+    )
     fanout.add_argument("--rust-max-workers", type=int, default=_DEFAULT_MAX_WORKERS)
     fanout.add_argument(
         "--rust-test-runner", choices=list(_VALID_TEST_RUNNERS), default="auto"
@@ -456,9 +465,7 @@ def add_parser(subparsers):
         action="store_true",
         help="Explicitly open a live Rex watcher pane for this verification swarm (implies --detach)",
     )
-    verify.add_argument(
-        "--rex-split", choices=list(_VALID_REX_SPLITS), default="right"
-    )
+    verify.add_argument("--rex-split", choices=list(_VALID_REX_SPLITS), default="right")
     verify.add_argument("--json", action="store_true")
 
     # list
@@ -508,7 +515,8 @@ def add_parser(subparsers):
 
     # steer
     steer = sw_sub.add_parser(
-        "steer", help="Inject live steering instructions into a running coding/fix swarm"
+        "steer",
+        help="Inject live steering instructions into a running coding/fix swarm",
     )
     steer.add_argument("swarm")
     steer.add_argument("--message", "-m", required=True)
@@ -520,7 +528,9 @@ def add_parser(subparsers):
         "approve", help="Approve a paused wave gate in a running coding swarm"
     )
     approve.add_argument("swarm")
-    approve.add_argument("--message", "-m", help="Optional steering prompt for the next wave")
+    approve.add_argument(
+        "--message", "-m", help="Optional steering prompt for the next wave"
+    )
     approve.add_argument("--json", action="store_true")
 
     # pr
@@ -534,7 +544,9 @@ def add_parser(subparsers):
     pr.add_argument("--branch-name")
     pr.add_argument("--title")
     pr.add_argument("--body")
-    pr.add_argument("--ready", action="store_true", help="Create as ready PR instead of draft")
+    pr.add_argument(
+        "--ready", action="store_true", help="Create as ready PR instead of draft"
+    )
     pr.add_argument("--allow-conflicts", action="store_true")
     pr.add_argument("--json", action="store_true")
 
@@ -631,7 +643,8 @@ def add_parser(subparsers):
     rex_sub = rex_cmd.add_subparsers(dest="rex_action", required=True)
 
     rex_st = rex_sub.add_parser(
-        "status", help="Inspect Rex CLI, active REX_BLOCK, sessions, and windows (read-only)"
+        "status",
+        help="Inspect Rex CLI, active REX_BLOCK, sessions, and windows (read-only)",
     )
     rex_st.add_argument("--server", "-S", help="Optional Rex remote host label")
     rex_st.add_argument("--json", action="store_true")
@@ -660,9 +673,7 @@ def add_parser(subparsers):
     rex_watch.add_argument("--cwd")
     rex_watch.add_argument("--session", "-s")
     rex_watch.add_argument("--block", "-b")
-    rex_watch.add_argument(
-        "--split", choices=list(_VALID_REX_SPLITS), default="right"
-    )
+    rex_watch.add_argument("--split", choices=list(_VALID_REX_SPLITS), default="right")
     rex_watch.add_argument(
         "--tab",
         action="store_true",
@@ -678,7 +689,9 @@ def add_parser(subparsers):
         "init-lua",
         help="Print ready-to-use ~/.config/rex/init.lua actions and keybindings for Buildr swarms",
     )
-    rex_lua.add_argument("--buildr", help="Override path to buildr binary in generated Lua")
+    rex_lua.add_argument(
+        "--buildr", help="Override path to buildr binary in generated Lua"
+    )
 
     # Hidden background controller entry point
     worker = subparsers.add_parser("swarm-worker", help=argparse.SUPPRESS)
@@ -833,7 +846,7 @@ def _parse_worker_cli_spec(raw):
 
 
 def _code_spec_from_args(args):
-    spec = {}
+    spec: Dict[str, Any] = {}
     if args.tasks_file:
         raw_path = Path(args.tasks_file).expanduser().resolve()
         raw_bytes = raw_path.read_bytes()
@@ -879,7 +892,10 @@ def _code_spec_from_args(args):
         spec["memory"] = args.memory
     if args.max_workers != _DEFAULT_MAX_WORKERS or "max_workers" not in spec:
         spec["max_workers"] = args.max_workers
-    if args.timeout_seconds != _DEFAULT_TIMEOUT_SECONDS or "timeout_seconds" not in spec:
+    if (
+        args.timeout_seconds != _DEFAULT_TIMEOUT_SECONDS
+        or "timeout_seconds" not in spec
+    ):
         spec["timeout_seconds"] = args.timeout_seconds
     if getattr(args, "subtasks", None):
         spec["subtasks"] = list(args.subtasks)
@@ -921,7 +937,7 @@ def _code_spec_from_args(args):
 
 
 def _fleet_spec_from_args(args):
-    spec = {}
+    spec: Dict[str, Any] = {}
     if args.manifest:
         raw_path = Path(args.manifest).expanduser().resolve()
         raw_bytes = raw_path.read_bytes()
@@ -974,7 +990,10 @@ def _fleet_spec_from_args(args):
         spec["memory"] = args.memory
     if args.max_workers != _DEFAULT_MAX_WORKERS or "max_workers" not in spec:
         spec["max_workers"] = args.max_workers
-    if args.timeout_seconds != _DEFAULT_TIMEOUT_SECONDS or "timeout_seconds" not in spec:
+    if (
+        args.timeout_seconds != _DEFAULT_TIMEOUT_SECONDS
+        or "timeout_seconds" not in spec
+    ):
         spec["timeout_seconds"] = args.timeout_seconds
     return spec
 
@@ -1292,9 +1311,7 @@ def _dispatch_swarm(args):
                     )
                 )
                 for w in result["workers"]:
-                    deps = (
-                        " <- " + ",".join(w["depends_on"]) if w["depends_on"] else ""
-                    )
+                    deps = " <- " + ",".join(w["depends_on"]) if w["depends_on"] else ""
                     print(
                         "  [w{}] {:18} {:20} [{}]{}".format(
                             w["wave"], w["id"], w["role"][:20], w["provider"], deps
@@ -1637,7 +1654,9 @@ def _dispatch_swarm(args):
         if action == "watch":
             interval = max(0.2, min(30.0, float(args.interval)))
             deadline = (
-                None if args.timeout is None else (time.monotonic() + float(args.timeout))
+                None
+                if args.timeout is None
+                else (time.monotonic() + float(args.timeout))
             )
             is_tty = bool(sys.stdout.isatty()) and not args.json
             last_rendered = None
@@ -1764,9 +1783,7 @@ def _dispatch_swarm(args):
                     repo_tag = "[{}] ".format(p["repo_id"]) if p.get("repo_id") else ""
                     check_tag = ""
                     if "clean_apply" in p:
-                        check_tag = (
-                            " | CLEAN" if p["clean_apply"] else " | CONFLICT"
-                        )
+                        check_tag = " | CLEAN" if p["clean_apply"] else " | CONFLICT"
                     print(
                         "{}{} | {} B | sha256:{}{} | {}".format(
                             repo_tag,

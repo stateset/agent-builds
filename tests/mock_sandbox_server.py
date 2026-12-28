@@ -363,7 +363,9 @@ class MockSandboxState:
                             ).format(p=default_rel, old=default_old),
                         )
                     )
-        require_approval = bool(body.get("require_wave_approval") or body.get("wave_gates"))
+        require_approval = bool(
+            body.get("require_wave_approval") or body.get("wave_gates")
+        )
         entry = dict(
             id=sw_id,
             status="running",
@@ -451,7 +453,9 @@ def _make_handler(state):
 
             if path == "/api/v1/pool/overview":
                 if state.pool_overview is None:
-                    return self._send_error(404, "NOT_FOUND", "Warm pool overview disabled")
+                    return self._send_error(
+                        404, "NOT_FOUND", "Warm pool overview disabled"
+                    )
                 return self._send_json(200, state.pool_overview)
 
             if path == "/api/v1/sandboxes":
@@ -629,14 +633,25 @@ def _make_handler(state):
                                 default_concurrency=2,
                                 default_egress_profile="package-registries",
                                 workers=[
-                                    dict(id="design", role="feature-designer", depends_on=[]),
-                                    dict(id="implement", role="feature-implementer", depends_on=["design"]),
+                                    dict(
+                                        id="design",
+                                        role="feature-designer",
+                                        depends_on=[],
+                                    ),
+                                    dict(
+                                        id="implement",
+                                        role="feature-implementer",
+                                        depends_on=["design"],
+                                    ),
                                 ],
                                 waves=[["design"], ["implement"]],
                             )
                         ],
                         count=1,
-                        egress_profiles={"none": "No egress", "package-registries": "Registries only"},
+                        egress_profiles={
+                            "none": "No egress",
+                            "package-registries": "Registries only",
+                        },
                     ),
                 )
             if len(parts) >= 4 and parts[:3] == ["api", "v1", "swarms"]:
@@ -674,7 +689,11 @@ def _make_handler(state):
                     )
                 if len(parts) == 5 and parts[4] == "report":
                     return self._send_json(
-                        200, dict(report=dict(swarm_id=sw_id, status=sw["status"]), markdown="# Swarm Report\n")
+                        200,
+                        dict(
+                            report=dict(swarm_id=sw_id, status=sw["status"]),
+                            markdown="# Swarm Report\n",
+                        ),
                     )
                 if len(parts) == 7 and parts[4] == "workers" and parts[6] == "logs":
                     return self._send_json(
@@ -873,7 +892,12 @@ def _make_handler(state):
                         )
                     sw["steering_notes"].append(body)
                 return self._send_json(
-                    200, dict(id=sw_id, status=sw["status"], steering_notes=sw["steering_notes"])
+                    200,
+                    dict(
+                        id=sw_id,
+                        status=sw["status"],
+                        steering_notes=sw["steering_notes"],
+                    ),
                 )
             if (
                 len(parts) == 5

@@ -195,9 +195,7 @@ def validate_build_spec(spec):
         raise ValueError("sync_mode must be one of: " + ", ".join(VALID_SYNC_MODES))
     test_runner = str(spec.get("test_runner") or "cargo")
     if test_runner not in VALID_TEST_RUNNERS:
-        raise ValueError(
-            "test_runner must be one of: " + ", ".join(VALID_TEST_RUNNERS)
-        )
+        raise ValueError("test_runner must be one of: " + ", ".join(VALID_TEST_RUNNERS))
     sccache = str(spec.get("sccache") or "off")
     if sccache not in VALID_SCCACHE_MODES:
         raise ValueError("sccache must be one of: " + ", ".join(VALID_SCCACHE_MODES))
@@ -283,7 +281,9 @@ def validate_build_spec(spec):
             p_raw = item["local_path"] if isinstance(item, dict) else item
             p = Path(str(p_raw)).expanduser()
             if not p.is_absolute() or not p.is_file():
-                raise ValueError("Patch file must exist as an absolute path: " + str(p_raw))
+                raise ValueError(
+                    "Patch file must exist as an absolute path: " + str(p_raw)
+                )
             p = p.resolve()
             data = p.read_bytes()
             if len(data) > 8 * 1024 * 1024:
@@ -2948,7 +2948,9 @@ def reconcile_swarm(store, swarm_id, client=None):
         for wid, cid in child_ids.items():
             try:
                 child = reconcile_swarm(store, cid, client=sandbox_client)
-                cstate = child["state"] if child["state"] in WORKER_TERMINAL else "running"
+                cstate = (
+                    child["state"] if child["state"] in WORKER_TERMINAL else "running"
+                )
                 store.update_worker(
                     swarm_id,
                     wid,
@@ -3378,7 +3380,9 @@ def format_swarm_lines(swarm):
         )
     if isinstance(acc.get("rust_verification"), dict):
         rv = acc["rust_verification"]
-        if rv.get("strategy") == "per_worker" and isinstance(rv.get("per_worker"), dict):
+        if rv.get("strategy") == "per_worker" and isinstance(
+            rv.get("per_worker"), dict
+        ):
             breakdown = ", ".join(
                 "{}={}".format(wid, info.get("state", "?"))
                 for wid, info in sorted(rv["per_worker"].items())[:8]
