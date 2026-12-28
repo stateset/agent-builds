@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.28.2 — 2026-12-28
+
+- Default durable base sandbox `workspace_size` for Managed Coding Swarms
+  (`mode="code"`) and Mode 2 Fix Swarms (`mode="fix"`) to `10Gi` (matching the
+  StateSet Sandbox Managed Swarm CSI fork PVC size so PD-CSI volume snapshot
+  restores never stall with `requested storage 10Gi < snapshot restoreSize
+  20Gi`). Mode 1 Rust build swarms keep their `20Gi` default.
+
 ## 0.28.1 — 2026-12-28
 
 - Fix default cloud template selection for `mode="code"` AI coding swarms on

@@ -259,6 +259,7 @@ class CodingFleetAndRexTests(unittest.TestCase):
             )
         )
         self.assertEqual(agy_spec["template"], "agy")
+        self.assertEqual(agy_spec["workspace_size"], "10Gi")
         claude_spec = swarm_builds.validate_code_spec(
             dict(
                 cwd=str(self.rust_repo),
