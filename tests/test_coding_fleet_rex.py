@@ -295,6 +295,10 @@ class CodingFleetAndRexTests(unittest.TestCase):
                     preset="feature-ship",
                     task="Fix compile error in src/lib.rs",
                     provider="claude-code",
+                    inference=dict(
+                        anthropic=dict(secret_name="ANTHROPIC_PROD"),
+                        max_output_tokens_per_hour=500000,
+                    ),
                     budget_usd=4.0,
                     auto_verify_rust=True,
                     rust_action="verify",
@@ -308,6 +312,14 @@ class CodingFleetAndRexTests(unittest.TestCase):
             self.assertEqual(result["state"], "succeeded", result)
             self.assertEqual(result["mode"], "code")
             self.assertEqual(len(result["patches"]), 1)
+            managed_rec = self.server.state.managed_swarms[result["managed_swarm_id"]]
+            self.assertEqual(
+                managed_rec["request"]["inference"],
+                dict(
+                    anthropic=dict(secret_name="ANTHROPIC_PROD"),
+                    max_output_tokens_per_hour=500000,
+                ),
+            )
 
             # Verify linked Cloud Rust Build Swarm succeeded with patch verification
             verify_id = result["accounting"]["rust_verify_swarm_id"]

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.30.1 — 2026-12-29
+
+- Forward validated `inference` gateway configuration onto server-side Managed
+  Swarm creation requests (`POST /api/v1/swarms`) in addition to direct cloud
+  sandbox creation (`POST /api/v1/sandbox`), achieving full zero-key-in-pod
+  LLM gateway parity across both `--execution-mode managed` and `--direct`.
+
 ## 0.30.0 — 2026-12-29
 
 - Added **zero-key-in-pod LLM Inference Gateway** support (`inference`) for

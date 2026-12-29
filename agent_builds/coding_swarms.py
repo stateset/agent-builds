@@ -2836,6 +2836,8 @@ def run_code_swarm_body(store, client, swarm_id, poll_interval=2.5):
             payload["require_verification"] = definition["require_verification"]
         if resolved_image:
             payload["image"] = resolved_image
+        if isinstance(definition.get("inference"), dict) and definition["inference"]:
+            payload["inference"] = definition["inference"]
         if base_sandbox_id:
             payload["base_sandbox_id"] = base_sandbox_id
             payload["fork_from_base"] = True
