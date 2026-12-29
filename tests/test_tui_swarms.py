@@ -176,6 +176,10 @@ class TUISwarmViewTests(unittest.TestCase):
                 cloud_memory_per_worker="8Gi",
                 preset="feature-ship",
                 provider="claude-code",
+                sync_mode="archive",
+                sync_bytes=2048,
+                forked=True,
+                base_snapshot_id="workspace-snapshot-abcd1234",
                 awaiting_approval=True,
                 rust_verification=dict(
                     strategy="per_worker",
@@ -200,6 +204,10 @@ class TUISwarmViewTests(unittest.TestCase):
             ],
         )
         rendered = "\n".join(swarm_builds.format_swarm_lines(code_sample))
+        self.assertIn(
+            "Sync: archive (2048 B uploaded) | CSI CoW workspace-snapshot-abcd1234",
+            rendered,
+        )
         self.assertIn(
             "Coding Swarm: preset=feature-ship | provider=claude-code", rendered
         )

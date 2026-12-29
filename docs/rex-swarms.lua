@@ -163,6 +163,30 @@ rex.action({
   end,
 })
 
+rex.action({
+  name = "buildr_swarm_report",
+  title = "Buildr: Swarm Report & Diff Preview",
+  args = {
+    swarm_id = "string",
+    diff = "boolean?",
+  },
+  run = function(ctx, args)
+    local sid = args.swarm_id
+    local cmd = (args and args.diff)
+      and { BUILDR, "swarm", "patches", sid, "--check", "--diff" }
+      or { BUILDR, "swarm", "report", sid, "--check-patches" }
+    return rex.call("session.new_split", {
+      session_id = ctx and ctx.session_id or nil,
+      block_id = ctx and ctx.block_id or nil,
+      direction = "right",
+      ratio = 40,
+      label = ((args and args.diff) and "Diff " or "Report ") .. string.sub(sid, 1, 12),
+      keep_open = true,
+      command = cmd,
+    })
+  end,
+})
+
 -- Optional keybindings (uncomment in ~/.config/rex/init.lua):
 -- rex.bind("alt+shift+s", "buildr_swarms_dashboard")
 -- rex.bind("alt+shift+r", "buildr_rust_verify")

@@ -3452,6 +3452,17 @@ def format_swarm_lines(swarm):
         )
         for note in (cache.get("fallback_notes") or [])[:3]:
             lines.append("  note: " + str(note)[:160])
+    else:
+        sync_mode = str(acc.get("sync_mode") or "").strip()
+        sync_parts = []
+        if sync_mode and sync_mode != "pending":
+            sync_parts.append(
+                "{} ({} B uploaded)".format(sync_mode, int(acc.get("sync_bytes") or 0))
+            )
+        if acc.get("forked") and acc.get("base_snapshot_id"):
+            sync_parts.append("CSI CoW " + str(acc["base_snapshot_id"]))
+        if sync_parts:
+            lines.append("Sync: " + " | ".join(sync_parts))
     if acc.get("session_id"):
         lines.append("Session ID: " + str(acc["session_id"]))
     if acc.get("cloud_image"):

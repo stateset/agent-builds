@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.31.2 — 2026-12-29
+
+- Added 6th Rex action `buildr_swarm_report` (`Buildr: Swarm Report & Diff Preview`)
+  to `buildr swarm rex init-lua` and `docs/rex-swarms.lua` to open executive
+  reports (`buildr swarm report <ID> --check-patches`) or bounded diff previews
+  (`buildr swarm patches <ID> --check --diff`) directly in a Rex split.
+- Surfaced coding swarm workspace sync (`sync_mode`, `sync_bytes`) and CSI CoW
+  fork metadata (`base_snapshot_id`) inside TUI View 16 and `buildr swarm get`
+  (`format_swarm_lines`).
+
 ## 0.31.1 — 2026-12-29
 
 - Fixed managed coding & fix swarm worker log capture (`_sync_managed_workers`)
