@@ -41,6 +41,9 @@ class MockSandboxState:
         self.repo_caches = {}  # cache_id -> dict(...)
         self.managed_swarms = {}  # swarm_id -> dict(...)
         self.managed_patch_factory = None  # optional fn(body, state) -> list[dict]
+        self.managed_fail_reason = (
+            None  # optional str to simulate failed managed worker
+        )
         self.requests = []  # list of (method, path)
         self.process_delay = 0.02
         self.pool_overview = dict(
@@ -329,8 +332,11 @@ class MockSandboxState:
             workers[wid] = dict(
                 id=wid,
                 role=w.get("role", "fixer"),
+                provider=w.get("provider", "agy"),
+                model=w.get("model") or "gemini-4-neon",
                 status="running",
                 sandbox_id="sb-fix-" + wid[:8],
+                started_at="2026-12-29T16:47:14.848Z",
             )
         if self.managed_patch_factory is not None:
             patches = list(self.managed_patch_factory(body, self))
@@ -367,12 +373,22 @@ class MockSandboxState:
         require_approval = bool(
             body.get("require_wave_approval") or body.get("wave_gates")
         )
+        forked = bool(body.get("base_sandbox_id") and body.get("fork_from_base"))
+        sandbox_pool = dict(
+            max_width=max(1, len(workers)),
+            pool_size=max(1, len(workers)),
+            base_sandbox_id=body.get("base_sandbox_id"),
+            base_snapshot_id=("workspace-snapshot-" + sw_id[-8:] if forked else None),
+            forked=forked,
+            keep_sandboxes=bool(body.get("keep_sandboxes", False)),
+        )
         entry = dict(
             id=sw_id,
             status="running",
             request=body,
             workers=workers,
             patches=patches,
+            sandbox_pool=sandbox_pool,
             steering_notes=[],
             require_approval=require_approval,
             approved=False,
@@ -389,9 +405,37 @@ class MockSandboxState:
                 if entry["require_approval"] and not entry["approved"]:
                     entry["status"] = "awaiting_approval"
                     return
+                fail_reason = self.managed_fail_reason
+                if fail_reason:
+                    for w in entry["workers"].values():
+                        w["status"] = "failed"
+                        w["exit_code"] = 1
+                        w["output"] = ""
+                        w["error"] = fail_reason
+                        w["attempts"] = 1
+                        w["completed_at"] = "2026-12-29T16:48:15.443Z"
+                        w["duration_ms"] = 60595
+                        w["tokens"] = dict(
+                            input_tokens=0, output_tokens=0, total_tokens=0
+                        )
+                        w["cost_usd"] = 0.0
+                    entry["status"] = "failed"
+                    entry["error"] = fail_reason
+                    entry["patches"] = []
+                    return
                 for w in entry["workers"].values():
                     w["status"] = "completed"
                     w["exit_code"] = 0
+                    w["summary"] = "Verified fix: cargo test passed"
+                    w["output"] = "Verified fix: cargo test passed\n"
+                    w["error"] = None
+                    w["attempts"] = 1
+                    w["completed_at"] = "2026-12-29T16:47:27.348Z"
+                    w["duration_ms"] = 12500
+                    w["tokens"] = dict(
+                        input_tokens=800, output_tokens=400, total_tokens=1200
+                    )
+                    w["cost_usd"] = 0.05
                 entry["status"] = "completed"
 
         threading.Thread(target=_finish, daemon=True).start()
@@ -670,6 +714,7 @@ def _make_handler(state):
                             id=sw_id,
                             status=sw["status"],
                             workers=sw["workers"],
+                            sandbox_pool=sw.get("sandbox_pool"),
                             error=sw.get("error"),
                             synthesis_summary="Mock coding swarm completed cleanly.",
                             budget=sw.get(
@@ -697,10 +742,20 @@ def _make_handler(state):
                         ),
                     )
                 if len(parts) == 7 and parts[4] == "workers" and parts[6] == "logs":
+                    wid = parts[5]
+                    wrec = sw["workers"].get(wid) or {}
                     return self._send_json(
                         200,
                         dict(
-                            worker_id=parts[5], logs="Verified fix: cargo test passed\n"
+                            swarm_id=sw_id,
+                            worker_id=wid,
+                            status=wrec.get("status", "completed"),
+                            sandbox_id=wrec.get("sandbox_id"),
+                            exit_code=wrec.get("exit_code"),
+                            output=wrec.get("output", ""),
+                            error=wrec.get("error"),
+                            live=False,
+                            truncated=False,
                         ),
                     )
 

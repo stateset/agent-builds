@@ -7,6 +7,7 @@ local Buildr CPU/RAM reservations.
 
 import base64
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timezone
 import hashlib
 import json
 import math
@@ -2301,6 +2302,8 @@ def _run_fix_swarm_body(store, client, swarm_id, poll_interval=DEFAULT_POLL_INTE
                 pass
 
         use_remote_repo = bool(repo_url and dirty is False)
+        fix_sync_mode = "remote_repo" if use_remote_repo else "pending"
+        fix_sync_bytes = 0
         if not use_remote_repo:
             try:
                 sb_resp = client.create_sandbox(
@@ -2320,9 +2323,11 @@ def _run_fix_swarm_body(store, client, swarm_id, poll_interval=DEFAULT_POLL_INTE
                         base_sandbox_id,
                         cancel_check=lambda: store.is_cancel_requested(swarm_id),
                     )
-                _sync_workspace_into_sandbox(
+                fix_sync_info = _sync_workspace_into_sandbox(
                     client, base_sandbox_id, definition["cwd"], sync_mode="archive"
                 )
+                fix_sync_mode = str(fix_sync_info.get("sync_mode") or "archive")
+                fix_sync_bytes = int(fix_sync_info.get("uploaded_bytes") or 0)
                 # Initialize a clean local baseline git repo inside /workspace so Managed Swarm patch fan-in works!
                 init_git = "\n".join(
                     [
@@ -2512,8 +2517,20 @@ def _run_fix_swarm_body(store, client, swarm_id, poll_interval=DEFAULT_POLL_INTE
         row = store.get_swarm(swarm_id)
         acc = dict(row.get("accounting") or {})
         acc["session_id"] = session_id
+        if use_remote_repo:
+            acc["sync_mode"] = "remote_repo"
+            acc["sync_bytes"] = 0
+        elif fix_sync_mode != "pending":
+            acc["sync_mode"] = fix_sync_mode
+            acc["sync_bytes"] = fix_sync_bytes
         if fix_image:
             acc["cloud_image"] = fix_image
+        pool = remote.get("sandbox_pool")
+        if isinstance(pool, dict):
+            if pool.get("base_snapshot_id"):
+                acc["base_snapshot_id"] = str(pool["base_snapshot_id"])
+            if "forked" in pool:
+                acc["forked"] = bool(pool.get("forked"))
         if isinstance(remote.get("budget"), dict):
             acc["budget"] = remote["budget"]
         if isinstance(remote.get("patches_summary"), dict):
@@ -2557,6 +2574,73 @@ def _run_fix_swarm_body(store, client, swarm_id, poll_interval=DEFAULT_POLL_INTE
             _sweep_session_orphans(client, swarm_session_id(swarm_id))
 
 
+def _parse_iso_timestamp(value):
+    """Parse an ISO-8601 UTC/offset timestamp or epoch seconds into float seconds.
+
+    Compatible with Python 3.8+ (``datetime.fromisoformat`` lacked ``Z`` until 3.11).
+    """
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value) if value > 0 else None
+    if not isinstance(value, str):
+        return None
+    raw = value.strip()
+    if not raw:
+        return None
+    if raw.endswith(("Z", "z")):
+        raw = raw[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(raw)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    except ValueError:
+        return None
+
+
+def _combine_worker_log_text(log_resp, wdata=None):
+    """Extract readable worker log text across StateSet controller log/worker shapes."""
+    resp = log_resp if isinstance(log_resp, dict) else {}
+    worker = wdata if isinstance(wdata, dict) else {}
+
+    primary = ""
+    for candidate in (
+        resp.get("output"),
+        resp.get("logs"),
+        resp.get("stdout"),
+        resp.get("text"),
+        worker.get("output"),
+        worker.get("summary"),
+    ):
+        if isinstance(candidate, str) and candidate.strip():
+            primary = candidate
+            break
+
+    err_text = ""
+    for candidate in (
+        resp.get("stderr"),
+        resp.get("error"),
+        worker.get("error"),
+    ):
+        if isinstance(candidate, str) and candidate.strip():
+            err_text = candidate.strip()
+            break
+
+    if primary and err_text:
+        if err_text in primary:
+            text = primary
+        else:
+            text = (
+                primary.rstrip("\n") + "\n\n--- stderr / error ---\n" + err_text + "\n"
+            )
+    elif primary:
+        text = primary
+    elif err_text:
+        text = err_text
+    else:
+        return ""
+    return text if text.endswith("\n") else text + "\n"
+
+
 def _sync_managed_workers(store, client, swarm_id, managed_id, remote_swarm):
     raw_workers = remote_swarm.get("workers")
     if isinstance(raw_workers, dict):
@@ -2590,25 +2674,67 @@ def _sync_managed_workers(store, client, swarm_id, managed_id, remote_swarm):
             updates["exit_code"] = wdata["exit_code"]
         if wdata.get("error"):
             updates["reason"] = str(wdata["error"])[:500]
+
+        started_ts = _parse_iso_timestamp(wdata.get("started_at"))
+        finished_ts = _parse_iso_timestamp(wdata.get("completed_at"))
+        duration_ms = wdata.get("duration_ms")
+        if started_ts is not None:
+            updates["started"] = started_ts
+
+        diag: Dict[str, Any] = {}
+        if isinstance(wdata.get("summary"), str) and wdata["summary"].strip():
+            diag["summary"] = wdata["summary"].strip()[:500]
+        if wdata.get("provider"):
+            diag["provider"] = str(wdata["provider"])
+        if wdata.get("model"):
+            diag["model"] = str(wdata["model"])
+        if isinstance(wdata.get("attempts"), int) and not isinstance(
+            wdata.get("attempts"), bool
+        ):
+            diag["attempts"] = wdata["attempts"]
+        if isinstance(duration_ms, (int, float)) and not isinstance(duration_ms, bool):
+            diag["duration_ms"] = int(duration_ms)
+        if isinstance(wdata.get("tokens"), dict):
+            diag["tokens"] = wdata["tokens"]
+        if isinstance(wdata.get("cost_usd"), (int, float)) and not isinstance(
+            wdata.get("cost_usd"), bool
+        ):
+            diag["cost_usd"] = float(wdata["cost_usd"])
+        if diag:
+            updates["diagnostics"] = diag
+
         if mapped in WORKER_TERMINAL:
-            updates["finished"] = time.time()
+            final_finished = finished_ts if finished_ts is not None else time.time()
+            updates["finished"] = final_finished
+            if (
+                "started" not in updates
+                and isinstance(duration_ms, (int, float))
+                and not isinstance(duration_ms, bool)
+                and duration_ms > 0
+            ):
+                updates["started"] = max(
+                    0.0, final_finished - float(duration_ms) / 1000.0
+                )
+            log_resp: Dict[str, Any] = {}
             try:
-                log_resp = client.get_managed_swarm_worker_logs(
+                resp = client.get_managed_swarm_worker_logs(
                     managed_id, wid, limit_bytes=32768
                 )
-                text = (
-                    log_resp.get("logs")
-                    or log_resp.get("stdout")
-                    or log_resp.get("text")
-                    or ""
-                )
-                if isinstance(text, str) and text:
-                    p = store.worker_log_path(swarm_id, wid)
-                    p.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-                    p.write_text(text, encoding="utf-8", errors="replace")
-                    os.chmod(str(p), 0o600)
+                if isinstance(resp, dict):
+                    log_resp = resp
             except SandboxApiError:
-                pass
+                log_resp = {}
+            if (
+                updates.get("exit_code") is None
+                and log_resp.get("exit_code") is not None
+            ):
+                updates["exit_code"] = log_resp["exit_code"]
+            text = _combine_worker_log_text(log_resp, wdata)
+            if text:
+                p = store.worker_log_path(swarm_id, wid)
+                p.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                p.write_text(text, encoding="utf-8", errors="replace")
+                os.chmod(str(p), 0o600)
         try:
             store.update_worker(swarm_id, wid, **updates)
         except ValueError:
