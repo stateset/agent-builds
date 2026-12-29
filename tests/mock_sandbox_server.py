@@ -96,6 +96,7 @@ class MockSandboxState:
             template=body.get("template"),
             cpus=body.get("cpus", "2"),
             memory=body.get("memory", "4Gi"),
+            inference=body.get("inference"),
             env=dict(body.get("env") or {}),
             workspace=str(ws),
             stopped=False,

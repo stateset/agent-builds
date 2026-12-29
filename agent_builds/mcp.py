@@ -141,6 +141,20 @@ EGRESS_ENUM = ['none', 'package-registries', 'github-only', 'default']
 EFFORT_ENUM = ['low', 'medium', 'high', 'xhigh', 'max']
 AGENT_MODE_ENUM = ['accept-edits', 'auto', 'plan']
 SIDECAR_ENUM = ['postgres', 'redis', 'playwright', 'localstack', 'mailpit', 'mock-stripe']
+INFERENCE_PROVIDER_SCHEMA = dict(
+    type='object',
+    additionalProperties=False,
+    properties=dict(secret_name=string(256, pattern='^[A-Za-z_][A-Za-z0-9_]{0,255}$')),
+)
+INFERENCE_SCHEMA = dict(
+    type='object',
+    additionalProperties=False,
+    properties=dict(
+        anthropic=INFERENCE_PROVIDER_SCHEMA,
+        openai=INFERENCE_PROVIDER_SCHEMA,
+        max_output_tokens_per_hour=dict(type='integer', minimum=1, maximum=1000000000),
+    ),
+)
 
 CODING_WORKER_SCHEMA = dict(
     type='object',
@@ -176,6 +190,7 @@ SWARM_CODE_PLAN_PROPS = dict(
     workers=dict(type='array', minItems=1, maxItems=32, items=CODING_WORKER_SCHEMA),
     provider=dict(type='string', enum=CODING_PROVIDER_ENUM, default='agy'),
     execution_mode=dict(type='string', enum=['managed', 'direct'], default='managed'),
+    inference=INFERENCE_SCHEMA,
     model=string(128),
     effort=dict(type='string', enum=EFFORT_ENUM),
     agent_mode=dict(type='string', enum=AGENT_MODE_ENUM),
@@ -233,6 +248,7 @@ FLEET_REPO_SCHEMA = dict(
         workers=dict(type='array', minItems=1, maxItems=32, items=CODING_WORKER_SCHEMA),
         provider=dict(type='string', enum=CODING_PROVIDER_ENUM),
         execution_mode=dict(type='string', enum=['managed', 'direct']),
+        inference=INFERENCE_SCHEMA,
         model=string(128),
         effort=dict(type='string', enum=EFFORT_ENUM),
         egress_profile=dict(type='string', enum=EGRESS_ENUM),
@@ -271,6 +287,7 @@ SWARM_FLEET_PROPS = dict(
     focus=string(2000),
     provider=dict(type='string', enum=CODING_PROVIDER_ENUM, default='agy'),
     execution_mode=dict(type='string', enum=['managed', 'direct'], default='managed'),
+    inference=INFERENCE_SCHEMA,
     model=string(128),
     effort=dict(type='string', enum=EFFORT_ENUM),
     egress_profile=dict(type='string', enum=EGRESS_ENUM),

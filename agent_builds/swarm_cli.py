@@ -41,6 +41,7 @@ _VALID_SIDECARS = (
 _VALID_FLEET_KINDS = ("code", "build", "code+rust")
 _VALID_RUST_VERIFY_STRATEGIES = ("combined", "per_worker")
 _VALID_EXECUTION_MODES = ("managed", "direct")
+_VALID_INFERENCE_MODES = ("anthropic", "openai", "both")
 _VALID_REX_SPLITS = ("right", "left", "above", "below")
 _DEFAULT_CPUS = "4"
 _DEFAULT_MEMORY = "8Gi"
@@ -195,6 +196,20 @@ def add_parser(subparsers):
         action="store_true",
         help="Shorthand for --execution-mode direct (fan out coding agents directly across isolated StateSet Sandboxes)",
     )
+    code.add_argument(
+        "--inference",
+        choices=list(_VALID_INFERENCE_MODES),
+        help="Route LLM calls through StateSet Sandbox's zero-key-in-pod inference gateway (anthropic, openai, or both)",
+    )
+    code.add_argument(
+        "--inference-secret",
+        help="Optional org secret name for --inference when targeting a single provider",
+    )
+    code.add_argument(
+        "--max-output-tokens-per-hour",
+        type=int,
+        help="Optional hourly output token ceiling enforced by the inference gateway",
+    )
     code.add_argument("--model")
     code.add_argument("--effort", choices=list(_VALID_EFFORTS))
     code.add_argument("--agent-mode", choices=list(_VALID_AGENT_MODES))
@@ -310,6 +325,13 @@ def add_parser(subparsers):
         action="store_true",
         help="Shorthand for --execution-mode direct",
     )
+    fleet.add_argument(
+        "--inference",
+        choices=list(_VALID_INFERENCE_MODES),
+        help="Route LLM calls through StateSet Sandbox's inference gateway (anthropic, openai, or both)",
+    )
+    fleet.add_argument("--inference-secret")
+    fleet.add_argument("--max-output-tokens-per-hour", type=int)
     fleet.add_argument("--model")
     fleet.add_argument("--effort", choices=list(_VALID_EFFORTS))
     fleet.add_argument("--egress-profile", choices=list(_VALID_EGRESS))
@@ -391,6 +413,13 @@ def add_parser(subparsers):
         action="store_true",
         help="Shorthand for --execution-mode direct",
     )
+    fanout.add_argument(
+        "--inference",
+        choices=list(_VALID_INFERENCE_MODES),
+        help="Route LLM calls through StateSet Sandbox's inference gateway (anthropic, openai, or both)",
+    )
+    fanout.add_argument("--inference-secret")
+    fanout.add_argument("--max-output-tokens-per-hour", type=int)
     fanout.add_argument("--model")
     fanout.add_argument("--effort", choices=list(_VALID_EFFORTS))
     fanout.add_argument("--egress-profile", choices=list(_VALID_EGRESS))
@@ -879,6 +908,25 @@ def _parse_worker_cli_spec(raw):
     )
 
 
+def _inference_from_args(args):
+    mode = getattr(args, "inference", None)
+    if not mode:
+        return None
+    providers = ("anthropic", "openai") if mode == "both" else (mode,)
+    secret = getattr(args, "inference_secret", None)
+    if secret and len(providers) > 1:
+        raise ValueError(
+            "--inference-secret can only be used with a single --inference provider (anthropic or openai)"
+        )
+    out: Dict[str, Any] = {}
+    for p in providers:
+        out[p] = dict(secret_name=secret) if secret else {}
+    cap = getattr(args, "max_output_tokens_per_hour", None)
+    if cap is not None:
+        out["max_output_tokens_per_hour"] = int(cap)
+    return out
+
+
 def _code_spec_from_args(args):
     spec: Dict[str, Any] = {}
     if args.tasks_file:
@@ -923,6 +971,9 @@ def _code_spec_from_args(args):
         or "execution_mode" not in spec
     ):
         spec["execution_mode"] = getattr(args, "execution_mode", "managed")
+    inf = _inference_from_args(args)
+    if inf is not None:
+        spec["inference"] = inf
     if args.budget_usd != _DEFAULT_FIX_BUDGET_USD or "budget_usd" not in spec:
         spec["budget_usd"] = args.budget_usd
     if args.max_fix_attempts != _DEFAULT_FIX_ATTEMPTS or "max_fix_attempts" not in spec:
@@ -1019,6 +1070,9 @@ def _fleet_spec_from_args(args):
         spec["execution_mode"] = "direct"
     elif getattr(args, "execution_mode", "managed") != "managed":
         spec["execution_mode"] = getattr(args, "execution_mode", "managed")
+    inf = _inference_from_args(args)
+    if inf is not None:
+        spec["inference"] = inf
     if args.budget_usd != _DEFAULT_FIX_BUDGET_USD or "budget_usd" not in spec:
         spec["budget_usd"] = args.budget_usd
     if args.rust_action != "verify" or "rust_action" not in spec:

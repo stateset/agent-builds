@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.30.0 — 2026-12-29
+
+- Added **zero-key-in-pod LLM Inference Gateway** support (`inference`) for
+  coding swarms and multi-repo fleets (`--inference anthropic|openai|both`,
+  `--inference-secret`, `--max-output-tokens-per-hour` on `buildr swarm code`,
+  `buildr swarm fanout`, `buildr swarm fleet`, and MCP `inference` object on
+  `buildr_swarm_code_plan`, `buildr_swarm_code`, `buildr_swarm_fleet`).
+  Forwards `inference` onto cloud sandbox creation payloads so provider API keys
+  never enter sandbox pod environments, and displays `mode=direct` and
+  `inference=...` in `buildr swarm show` / View 16 TUI.
+- Upgraded Rex integration ([docs/rex-swarms.lua](docs/rex-swarms.lua) &
+  `buildr swarm rex init-lua`) to 5 validated palette actions: added
+  `buildr_swarm_verify_patches` and extended `buildr_code_fanout` with optional
+  `execution_mode`, `inference`, and `rust_verify_strategy` arguments.
+- Added end-to-end [Getting Started Guide](docs/GETTING_STARTED_SWARMS.md) for
+  Cloud Rust builds, AI coding swarms, multi-repo fleets, MCP, and Rex.
+
 ## 0.29.1 — 2026-12-28
 
 - Fix direct cloud coding launcher (`execution_mode="direct"`) to stage

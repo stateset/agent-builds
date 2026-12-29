@@ -888,6 +888,8 @@ def _sandbox_create_payload(definition, durable=False, session_id=None):
         payload["region"] = definition["region"]
     if definition.get("isolation"):
         payload["isolation"] = definition["isolation"]
+    if isinstance(definition.get("inference"), dict) and definition["inference"]:
+        payload["inference"] = definition["inference"]
     if durable:
         payload["durable"] = True
         payload["workspace"] = dict(
@@ -3373,6 +3375,11 @@ def format_swarm_lines(swarm):
             meta.append("preset=" + str(acc["preset"]))
         if acc.get("provider"):
             meta.append("provider=" + str(acc["provider"]))
+        if acc.get("execution_mode"):
+            meta.append("mode=" + str(acc["execution_mode"]))
+        inf_provs = acc.get("inference_providers") or []
+        if inf_provs:
+            meta.append("inference=" + ",".join(str(p) for p in inf_provs))
         lines.append("Coding Swarm: " + " | ".join(meta))
     if acc.get("awaiting_approval"):
         lines.append(
@@ -3501,6 +3508,7 @@ from .coding_swarms import (  # noqa: E402
     VALID_EGRESS_PROFILES,
     VALID_EXECUTION_MODES,
     VALID_FLEET_KINDS,
+    VALID_INFERENCE_PROVIDERS,
     VALID_SIDECAR_SERVICES,
     analyze_coding_dag,
     approve_swarm_wave,
@@ -3514,5 +3522,6 @@ from .coding_swarms import (  # noqa: E402
     steer_swarm,
     validate_code_spec,
     validate_fleet_spec,
+    validate_inference_config,
     validate_verify_spec,
 )
