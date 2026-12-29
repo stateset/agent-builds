@@ -57,6 +57,8 @@ VALID_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 VALID_AGENT_MODES = ("accept-edits", "auto", "plan")
 VALID_FLEET_KINDS = ("code", "build", "code+rust")
 VALID_RUST_VERIFY_STRATEGIES = ("combined", "per_worker")
+VALID_EXECUTION_MODES = ("managed", "direct")
+DEFAULT_EXECUTION_MODE = "managed"
 DEFAULT_CODING_PROVIDER = "agy"
 DEFAULT_CODING_BUDGET_USD = 5.0
 DEFAULT_FLEET_MAX_PARALLEL = 4
@@ -578,6 +580,11 @@ def validate_code_spec(spec):
         raise ValueError(
             "provider must be one of: " + ", ".join(swarm_builds.VALID_FIX_PROVIDERS)
         )
+    execution_mode = str(spec.get("execution_mode") or DEFAULT_EXECUTION_MODE).strip()
+    if execution_mode not in VALID_EXECUTION_MODES:
+        raise ValueError(
+            "execution_mode must be one of: " + ", ".join(VALID_EXECUTION_MODES)
+        )
     model = str(spec["model"]).strip() if spec.get("model") else None
     effort = str(spec["effort"]).strip() if spec.get("effort") else None
     if effort is not None and effort not in VALID_EFFORTS:
@@ -970,6 +977,7 @@ def validate_code_spec(spec):
         task=task or ("Run {} swarm on {}".format(preset, root.name) if preset else ""),
         focus=focus,
         provider=provider,
+        execution_mode=execution_mode,
         model=model,
         effort=effort,
         agent_mode=agent_mode,
@@ -1032,6 +1040,7 @@ def plan_coding_swarm(spec):
         preset=validated["preset"],
         task=validated["task"],
         provider=validated["provider"],
+        execution_mode=validated["execution_mode"],
         egress_profile=validated["egress_profile"],
         budget=dict(
             max_usd=validated["budget_usd"],
@@ -1104,6 +1113,7 @@ def create_code_swarm(store, spec):
         parent_swarm_id=validated["parent_swarm_id"],
         accounting=dict(
             provider=validated["provider"],
+            execution_mode=validated["execution_mode"],
             preset=validated["preset"],
             auto_verify_rust=validated["auto_verify_rust"],
         ),
@@ -1259,6 +1269,7 @@ def validate_fleet_spec(spec):
             "task",
             "focus",
             "provider",
+            "execution_mode",
             "model",
             "effort",
             "agent_mode",
@@ -1607,12 +1618,1049 @@ def prepare_managed_base_sandbox(store, client, swarm_id, definition):
     return base_sandbox_id, use_remote_repo, resolved_image, notes
 
 
+# ---------------------------------------------------------------------------
+# Direct Cloud Sandbox Coding Engine (execution_mode='direct')
+# ---------------------------------------------------------------------------
+# Constant shell-injection-safe launcher scripts matching StateSet Sandbox's
+# multi-harness-recipe.ts. Prompts and system instructions always reach the
+# CLI via staged base64-uploaded files under $run_dir, never shell interpolation.
+
+_DIRECT_PROVIDER_LAUNCHERS: Dict[str, str] = {
+    "agy": "\n".join(
+        [
+            "set -u",
+            'workdir="$(pwd)"',
+            'run_dir="$workdir/$STATESET_AGENT_RUN_REL"',
+            'mkdir -p "$run_dir"',
+            'prompt_file="$run_dir/prompt.md"',
+            "set -- --output-format stream-json --dangerously-skip-permissions",
+            'if [ -n "${AGY_MODEL:-}" ]; then set -- "$@" --model "$AGY_MODEL"; fi',
+            'if [ -n "${AGY_EFFORT:-}" ]; then set -- "$@" --effort "$AGY_EFFORT"; fi',
+            'if [ -n "${AGY_MODE:-}" ]; then set -- "$@" --mode "$AGY_MODE"; fi',
+            'if [ -f "$run_dir/started" ]; then set -- "$@" --continue; fi',
+            ': > "$run_dir/started"',
+            'agy "$@" "$(cat "$prompt_file")"',
+            "status=$?",
+            'printf "%s\\n" "$status" > "$run_dir/exit_code"',
+            'exit "$status"',
+        ]
+    ),
+    "claude-code": "\n".join(
+        [
+            "set -u",
+            'workdir="$(pwd)"',
+            'run_dir="$workdir/$STATESET_AGENT_RUN_REL"',
+            'mkdir -p "$run_dir"',
+            'prompt_file="$run_dir/prompt.md"',
+            'set -- -p "$(cat "$prompt_file")" --output-format stream-json --verbose --permission-mode bypassPermissions',
+            'if [ -n "${CLAUDE_MODEL:-}" ]; then set -- "$@" --model "$CLAUDE_MODEL"; fi',
+            'if [ ! -f "$run_dir/started" ] && [ -f "$run_dir/system.md" ]; then set -- "$@" --append-system-prompt "$(cat "$run_dir/system.md")"; fi',
+            'if [ -f "$run_dir/started" ]; then set -- "$@" --continue; fi',
+            ': > "$run_dir/started"',
+            'claude "$@"',
+            "status=$?",
+            'printf "%s\\n" "$status" > "$run_dir/exit_code"',
+            'exit "$status"',
+        ]
+    ),
+    "codex": "\n".join(
+        [
+            "set -u",
+            'workdir="$(pwd)"',
+            'run_dir="$workdir/$STATESET_AGENT_RUN_REL"',
+            'mkdir -p "$run_dir"',
+            'prompt_file="$run_dir/prompt.md"',
+            'if [ ! -f "$run_dir/started" ] && [ -f "$run_dir/system.md" ]; then',
+            '  { cat "$run_dir/system.md"; printf "\\n\\n"; cat "$run_dir/prompt.md"; } > "$run_dir/effective-prompt.md"',
+            '  prompt_file="$run_dir/effective-prompt.md"',
+            "fi",
+            'if [ -f "$run_dir/started" ]; then',
+            "  set -- exec resume --last --json --full-auto --skip-git-repo-check",
+            "else",
+            "  set -- exec --json --full-auto --skip-git-repo-check",
+            "fi",
+            ': > "$run_dir/started"',
+            'if [ -n "${CODEX_MODEL:-}" ]; then set -- "$@" --model "$CODEX_MODEL"; fi',
+            'codex "$@" "$(cat "$prompt_file")"',
+            "status=$?",
+            'printf "%s\\n" "$status" > "$run_dir/exit_code"',
+            'exit "$status"',
+        ]
+    ),
+    "gemini-cli": "\n".join(
+        [
+            "set -u",
+            'workdir="$(pwd)"',
+            'run_dir="$workdir/$STATESET_AGENT_RUN_REL"',
+            'mkdir -p "$run_dir"',
+            'prompt_file="$run_dir/prompt.md"',
+            'if [ ! -f "$run_dir/started" ] && [ -f "$run_dir/system.md" ]; then',
+            '  { cat "$run_dir/system.md"; printf "\\n\\n"; cat "$run_dir/prompt.md"; } > "$run_dir/effective-prompt.md"',
+            '  prompt_file="$run_dir/effective-prompt.md"',
+            "fi",
+            "set -- --output-format stream-json --yolo",
+            'if [ -f "$run_dir/started" ]; then set -- "$@" --resume latest; fi',
+            ': > "$run_dir/started"',
+            'if [ -n "${GEMINI_MODEL:-}" ]; then set -- "$@" --model "$GEMINI_MODEL"; fi',
+            'gemini "$@" -p "$(cat "$prompt_file")"',
+            "status=$?",
+            'printf "%s\\n" "$status" > "$run_dir/exit_code"',
+            'exit "$status"',
+        ]
+    ),
+    "opencode": "\n".join(
+        [
+            "set -u",
+            'workdir="$(pwd)"',
+            'run_dir="$workdir/$STATESET_AGENT_RUN_REL"',
+            'mkdir -p "$run_dir"',
+            'prompt_file="$run_dir/prompt.md"',
+            'if [ ! -f "$run_dir/started" ] && [ -f "$run_dir/system.md" ]; then',
+            '  { cat "$run_dir/system.md"; printf "\\n\\n"; cat "$run_dir/prompt.md"; } > "$run_dir/effective-prompt.md"',
+            '  prompt_file="$run_dir/effective-prompt.md"',
+            "fi",
+            "set -- run --format json",
+            'if [ -f "$run_dir/started" ]; then set -- "$@" --continue; fi',
+            ': > "$run_dir/started"',
+            'if [ -n "${OPENCODE_MODEL:-}" ]; then set -- "$@" --model "$OPENCODE_MODEL"; fi',
+            'opencode "$@" "$(cat "$prompt_file")"',
+            "status=$?",
+            'printf "%s\\n" "$status" > "$run_dir/exit_code"',
+            'exit "$status"',
+        ]
+    ),
+}
+
+_GIT_BASELINE_SCRIPT = "\n".join(
+    [
+        "set -euo pipefail",
+        "if [ ! -d .git ]; then",
+        "  git init -q",
+        '  git config user.email "buildr-swarm@local"',
+        '  git config user.name "Buildr Swarm"',
+        "  git add -A",
+        '  git commit -q -m "buildr baseline" --allow-empty',
+        "elif ! git rev-parse --verify HEAD >/dev/null 2>&1; then",
+        '  git config user.email "buildr-swarm@local"',
+        '  git config user.name "Buildr Swarm"',
+        "  git add -A",
+        '  git commit -q -m "buildr baseline" --allow-empty',
+        "elif [ -n \"$(git status --porcelain -- . ':(exclude).stateset' ':(exclude).buildr')\" ]; then",
+        '  git config user.email "buildr-swarm@local"',
+        '  git config user.name "Buildr Swarm"',
+        "  git add -A -- . ':(exclude).stateset' ':(exclude).buildr'",
+        '  git commit -q -m "buildr local working tree baseline" --allow-empty',
+        "fi",
+    ]
+)
+
+_GIT_DIFF_COLLECT_SCRIPT = "\n".join(
+    [
+        "set -euo pipefail",
+        "if [ ! -d .git ]; then exit 0; fi",
+        "git add -N -- . ':(exclude).stateset' ':(exclude).buildr' 2>/dev/null || true",
+        "git diff --binary HEAD -- . ':(exclude).stateset' ':(exclude).buildr'",
+    ]
+)
+
+
+def _save_direct_patch(store, swarm_id, worker_id, diff_text):
+    """Save a worker's collected unified git diff under swarms/<id>/patches/."""
+    text = str(diff_text or "")
+    if not text.strip():
+        return None
+    raw = text.encode("utf-8", errors="replace")
+    if len(raw) > _MAX_PATCH_BYTES:
+        raw = raw[:_MAX_PATCH_BYTES]
+        text = raw.decode("utf-8", errors="replace")
+    safe_wid = re.sub(r"[^A-Za-z0-9._-]+", "_", str(worker_id))[:64] or "worker"
+    patch_dir = store.patches_dir(swarm_id)
+    patch_dir.mkdir(parents=True, exist_ok=True)
+    path = patch_dir / (safe_wid + ".patch")
+    path.write_bytes(raw)
+    changed_files: List[str] = []
+    added = 0
+    removed = 0
+    for line in text.splitlines():
+        if line.startswith("+++ b/"):
+            rel = line[6:].strip()
+            if rel and rel != "/dev/null" and rel not in changed_files:
+                changed_files.append(rel)
+        elif line.startswith("+") and not line.startswith("+++"):
+            added += 1
+        elif line.startswith("-") and not line.startswith("---"):
+            removed += 1
+    return dict(
+        worker_id=str(worker_id),
+        files=changed_files,
+        local_path=str(path),
+        bytes=len(raw),
+        lines_added=added,
+        lines_removed=removed,
+        sha256=hashlib.sha256(raw).hexdigest(),
+    )
+
+
+def _direct_worker_env(definition, worker, swarm_id, run_rel):
+    env: Dict[str, str] = dict(definition.get("env") or {})
+    env.update(
+        dict(
+            IS_SANDBOX="1",
+            STATESET_SWARM_ID=swarm_id,
+            STATESET_WORKER_ID=worker["id"],
+            STATESET_WORKER_ROLE=worker["role"],
+            STATESET_AGENT_RUN_REL=run_rel,
+        )
+    )
+    provider = worker["provider"]
+    model = worker.get("model") or definition.get("model")
+    if provider == "agy":
+        if model:
+            env["AGY_MODEL"] = model
+        if worker.get("effort") or definition.get("effort"):
+            env["AGY_EFFORT"] = str(worker.get("effort") or definition.get("effort"))
+        if worker.get("mode") or definition.get("agent_mode"):
+            env["AGY_MODE"] = str(worker.get("mode") or definition.get("agent_mode"))
+    elif provider == "claude-code" and model:
+        env["CLAUDE_MODEL"] = model
+    elif provider == "codex" and model:
+        env["CODEX_MODEL"] = model
+    elif provider == "gemini-cli" and model:
+        env["GEMINI_MODEL"] = model
+    elif provider == "opencode" and model:
+        env["OPENCODE_MODEL"] = model
+    return env
+
+
+def _run_closed_loop_rust_verification(
+    store,
+    client,
+    swarm_id,
+    definition,
+    patches,
+    acc,
+    final_state,
+    reason,
+    poll_interval=2.5,
+):
+    """Run optional closed-loop Cloud Rust Patch Verification on sandbox-rust."""
+    from . import swarm_builds
+
+    rust_cfg = definition.get("rust_verify")
+    if not (
+        final_state == "succeeded"
+        and definition.get("auto_verify_rust")
+        and isinstance(rust_cfg, dict)
+        and not store.is_cancel_requested(swarm_id)
+        and (patches or rust_cfg.get("verify_without_patches"))
+    ):
+        return final_state, reason
+
+    strategy = rust_cfg.get("strategy", "combined")
+    if strategy == "per_worker" and len(patches) > 1:
+        verify_ids: Dict[str, str] = {}
+        for p in patches:
+            wid = str(p.get("worker_id") or "worker")
+            vspec = dict(
+                swarm_id=swarm_id,
+                worker_ids=[wid],
+                name="rust-verify-{}-{}".format(swarm_id[:8], wid)[:128],
+                cwd=rust_cfg["cwd"],
+                action=rust_cfg["action"],
+                packages=rust_cfg.get("packages"),
+                max_workers=rust_cfg["max_workers"],
+                test_runner=rust_cfg["test_runner"],
+                sccache=rust_cfg["sccache"],
+                cache_mode=rust_cfg["cache_mode"],
+                cpus=rust_cfg["cpus"],
+                memory=rust_cfg["memory"],
+                timeout_seconds=rust_cfg["timeout_seconds"],
+                base_url=definition.get("base_url"),
+            )
+            verify_ids[wid] = create_verify_swarm(store, vspec)
+        acc["rust_verify_swarm_ids"] = list(verify_ids.values())
+        acc["rust_verify_swarm_id"] = next(iter(verify_ids.values()))
+        store.update_swarm(
+            swarm_id,
+            accounting=acc,
+            reason="Verifying {} patch(es) in parallel across {} sandbox-rust swarms".format(
+                len(patches), len(verify_ids)
+            ),
+        )
+
+        def _run_verify_child(wid_vid):
+            wid, vid = wid_vid
+            swarm_builds.control(
+                vid,
+                client=client,
+                poll_interval=poll_interval,
+                state_root=store.root,
+            )
+            return wid, store.get_swarm(vid)
+
+        per_worker_res: Dict[str, Any] = {}
+        with ThreadPoolExecutor(max_workers=min(4, max(1, len(verify_ids)))) as vpool:
+            vfuts = [
+                vpool.submit(_run_verify_child, item) for item in verify_ids.items()
+            ]
+            for vfut in as_completed(vfuts):
+                wid, vrow = vfut.result()
+                per_worker_res[wid] = dict(
+                    swarm_id=vrow["id"],
+                    state=vrow["state"],
+                    verified=(vrow["state"] == "succeeded"),
+                    worker_counts=vrow["worker_counts"],
+                    reason=vrow.get("reason") or "",
+                )
+        vstates = [entry["state"] for entry in per_worker_res.values()]
+        agg_state = (
+            "uncertain"
+            if any(s == "uncertain" for s in vstates)
+            else (
+                "succeeded"
+                if vstates and all(s == "succeeded" for s in vstates)
+                else (
+                    "cancelled"
+                    if any(s == "cancelled" for s in vstates)
+                    and not any(s == "failed" for s in vstates)
+                    else "failed"
+                )
+            )
+        )
+        acc["rust_verification"] = dict(
+            strategy="per_worker",
+            swarm_id=acc["rust_verify_swarm_id"],
+            swarm_ids=list(verify_ids.values()),
+            state=agg_state,
+            patches_verified=sum(1 for e in per_worker_res.values() if e["verified"]),
+            patches_total=len(per_worker_res),
+            per_worker=per_worker_res,
+        )
+        if agg_state != "succeeded" and rust_cfg.get("require_rust_verification", True):
+            failed_wids = [w for w, e in per_worker_res.items() if not e["verified"]]
+            return (
+                agg_state,
+                "Cloud Rust per-worker patch verification failed for: "
+                + ", ".join(failed_wids[:8]),
+            )
+        return final_state, ""
+
+    verify_spec = dict(
+        swarm_id=swarm_id,
+        cwd=rust_cfg["cwd"],
+        action=rust_cfg["action"],
+        packages=rust_cfg.get("packages"),
+        max_workers=rust_cfg["max_workers"],
+        test_runner=rust_cfg["test_runner"],
+        sccache=rust_cfg["sccache"],
+        cache_mode=rust_cfg["cache_mode"],
+        cpus=rust_cfg["cpus"],
+        memory=rust_cfg["memory"],
+        timeout_seconds=rust_cfg["timeout_seconds"],
+        allow_empty_patches=bool(rust_cfg.get("verify_without_patches")),
+        base_url=definition.get("base_url"),
+    )
+    verify_id = create_verify_swarm(store, verify_spec)
+    acc["rust_verify_swarm_id"] = verify_id
+    store.update_swarm(
+        swarm_id,
+        accounting=acc,
+        reason="Verifying {} collected patch(es) in Cloud Rust Build Swarm {}".format(
+            len(patches), verify_id
+        ),
+    )
+    swarm_builds.control(
+        verify_id,
+        client=client,
+        poll_interval=poll_interval,
+        state_root=store.root,
+    )
+    verify_row = store.get_swarm(verify_id)
+    acc["rust_verification"] = dict(
+        strategy="combined",
+        swarm_id=verify_id,
+        state=verify_row["state"],
+        worker_counts=verify_row["worker_counts"],
+        reason=verify_row.get("reason") or "",
+        patches_verified=len(patches),
+    )
+    if verify_row["state"] != "succeeded" and rust_cfg.get(
+        "require_rust_verification", True
+    ):
+        new_state = (
+            "uncertain"
+            if verify_row["state"] == "uncertain"
+            else ("cancelled" if verify_row["state"] == "cancelled" else "failed")
+        )
+        return (
+            new_state,
+            "Cloud Rust patch verification ({}) {}: {}".format(
+                verify_id,
+                verify_row["state"],
+                verify_row.get("reason") or "check build logs",
+            ),
+        )
+    return final_state, ""
+
+
+def _run_direct_coding_worker(
+    store,
+    client,
+    swarm_id,
+    definition,
+    worker,
+    sandbox_id,
+    upstream_outputs,
+    poll_interval=1.0,
+):
+    """Run one coding worker directly in an isolated StateSet Sandbox via base64 /files + /processes."""
+    from . import swarm_builds
+
+    wid = worker["id"]
+    provider = worker["provider"]
+    launcher = _DIRECT_PROVIDER_LAUNCHERS.get(provider)
+    if not launcher:
+        store.update_worker(
+            swarm_id,
+            wid,
+            state="failed",
+            finished=time.time(),
+            reason="Unsupported direct coding provider: " + str(provider),
+        )
+        return dict(worker_id=wid, state="failed", patch=None, summary="")
+
+    log_path = store.worker_log_path(swarm_id, wid)
+    run_rel = ".stateset/swarm/{}/{}".format(swarm_id, wid)
+    run_abs = "/workspace/" + run_rel
+    base_prompt = str(worker["prompt"])
+    dep_blocks: List[str] = []
+    for dep_id in worker.get("depends_on") or []:
+        dep_summary = str(upstream_outputs.get(dep_id) or "").strip()
+        if dep_summary:
+            dep_blocks.append(
+                "### Upstream worker `{}`\n{}".format(dep_id, dep_summary)
+            )
+    if dep_blocks:
+        base_prompt = (
+            "## Upstream Worker Context\n\n"
+            + "\n\n".join(dep_blocks)
+            + "\n\n## Your Task\n\n"
+            + base_prompt
+        )
+    sys_prompt = str(worker.get("system_prompt") or "").strip()
+    if provider == "agy" and sys_prompt:
+        base_prompt = "System Instructions:\n{}\n\n{}".format(sys_prompt, base_prompt)
+
+    verify_cmd = worker.get("verify_command")
+    max_fix_attempts = int(worker.get("max_fix_attempts", 0)) if verify_cmd else 0
+    require_verify = bool(worker.get("require_verification", bool(verify_cmd)))
+    worker_env = _direct_worker_env(definition, worker, swarm_id, run_rel)
+    timeout_s = int(worker.get("timeout_seconds") or definition["timeout_seconds"])
+
+    store.update_worker(
+        swarm_id, wid, state="running", sandbox_id=sandbox_id, started=time.time()
+    )
+
+    attempt = 0
+    last_exit = 0
+    last_tail = ""
+    verify_passed = True if not verify_cmd else False
+    verify_output = ""
+    current_prompt = base_prompt
+
+    while True:
+        if store.is_cancel_requested(swarm_id):
+            store.update_worker(
+                swarm_id,
+                wid,
+                state="cancelled",
+                finished=time.time(),
+                reason="Cancelled before attempt {}".format(attempt + 1),
+            )
+            return dict(worker_id=wid, state="cancelled", patch=None, summary="")
+
+        stage_files = [
+            dict(path=run_abs + "/prompt.md", content=current_prompt.encode("utf-8"))
+        ]
+        if attempt == 0 and sys_prompt and provider != "agy":
+            stage_files.append(
+                dict(path=run_abs + "/system.md", content=sys_prompt.encode("utf-8"))
+            )
+        try:
+            client.write_files(sandbox_id, stage_files)
+            proc = client.start_process(
+                sandbox_id,
+                ["bash", "-c", launcher],
+                working_dir="/workspace",
+                env=worker_env,
+                name="buildr-code-{}-a{}".format(wid, attempt + 1)[:63],
+                timeout_seconds=timeout_s,
+                idempotency_key="buildr-codeproc-{}-{}-{}".format(
+                    swarm_id, wid, attempt
+                ),
+            )
+        except SandboxApiError as err:
+            state = "uncertain" if err.outcome_unknown else "failed"
+            swarm_builds._append_log(log_path, err.message + "\n")
+            store.update_worker(
+                swarm_id,
+                wid,
+                state=state,
+                finished=time.time(),
+                reason="Direct coding worker launch error: " + err.message[:400],
+            )
+            return dict(worker_id=wid, state=state, patch=None, summary="")
+
+        proc_id = str(proc.get("process_id") or proc.get("id") or "")
+        if not proc_id:
+            store.update_worker(
+                swarm_id,
+                wid,
+                state="uncertain",
+                finished=time.time(),
+                reason="Direct coding process launch omitted process_id; inspect before retrying",
+            )
+            return dict(worker_id=wid, state="uncertain", patch=None, summary="")
+
+        store.update_worker(swarm_id, wid, state="running", process_id=proc_id)
+        stdout_offset = 0
+        stderr_offset = 0
+        cancelled_remote = False
+        deadline = time.monotonic() + float(timeout_s) + 60.0
+        consecutive_errors = 0
+
+        def _drain(stream_name, current_offset):
+            offset = current_offset
+            for _ in range(8):
+                try:
+                    chunk = client.read_process_logs(
+                        sandbox_id,
+                        proc_id,
+                        stream=stream_name,
+                        offset=offset,
+                        limit=65536,
+                    )
+                except SandboxApiError:
+                    break
+                text, next_off, eof = swarm_builds._decode_log_chunk(chunk)
+                if text:
+                    swarm_builds._append_log(log_path, text)
+                if isinstance(next_off, int) and next_off > offset:
+                    offset = next_off
+                else:
+                    break
+                if eof:
+                    break
+            return offset
+
+        final_proc_state = "running"
+        exit_code = None
+        while True:
+            if store.is_cancel_requested(swarm_id) and not cancelled_remote:
+                cancelled_remote = True
+                try:
+                    client.kill_process(sandbox_id, proc_id, grace_seconds=3)
+                except SandboxApiError:
+                    pass
+            try:
+                pinfo = client.get_process(sandbox_id, proc_id)
+                consecutive_errors = 0
+            except SandboxApiError as err:
+                if (
+                    err.status in (429, 502, 503, 504)
+                    and consecutive_errors < 6
+                    and time.monotonic() < deadline
+                ):
+                    consecutive_errors += 1
+                    time.sleep(min(10.0, max(poll_interval, 0.05) * consecutive_errors))
+                    continue
+                state = "uncertain" if err.outcome_unknown else "failed"
+                store.update_worker(
+                    swarm_id,
+                    wid,
+                    state=state,
+                    finished=time.time(),
+                    reason="Process poll error: " + err.message[:400],
+                )
+                return dict(worker_id=wid, state=state, patch=None, summary="")
+
+            stdout_offset = _drain("stdout", stdout_offset)
+            stderr_offset = _drain("stderr", stderr_offset)
+
+            pstatus = str(pinfo.get("status") or "").lower()
+            if pstatus in ("exited", "stopped", "killed", "failed", "timed_out"):
+                final_proc_state = pstatus
+                exit_code = pinfo.get("exit_code")
+                break
+            if time.monotonic() >= deadline:
+                final_proc_state = "timed_out"
+                break
+            time.sleep(min(poll_interval, max(0.02, deadline - time.monotonic())))
+
+        stdout_offset = _drain("stdout", stdout_offset)
+        stderr_offset = _drain("stderr", stderr_offset)
+
+        if cancelled_remote or store.is_cancel_requested(swarm_id):
+            store.update_worker(
+                swarm_id,
+                wid,
+                state="cancelled",
+                exit_code=exit_code,
+                finished=time.time(),
+                reason="Cancelled",
+            )
+            return dict(worker_id=wid, state="cancelled", patch=None, summary="")
+
+        if final_proc_state == "timed_out":
+            store.update_worker(
+                swarm_id,
+                wid,
+                state="uncertain",
+                finished=time.time(),
+                reason="Direct coding worker wait deadline exceeded",
+            )
+            return dict(worker_id=wid, state="uncertain", patch=None, summary="")
+
+        last_exit = int(exit_code) if exit_code is not None else 1
+        if log_path.is_file():
+            try:
+                last_tail = log_path.read_text(encoding="utf-8", errors="replace")[
+                    -2000:
+                ].strip()
+            except OSError:
+                last_tail = ""
+
+        if last_exit != 0:
+            store.update_worker(
+                swarm_id,
+                wid,
+                state="failed",
+                exit_code=last_exit,
+                finished=time.time(),
+                reason="Coding agent ({}) exited with code {}".format(
+                    provider, last_exit
+                ),
+            )
+            return dict(worker_id=wid, state="failed", patch=None, summary=last_tail)
+
+        if not verify_cmd:
+            verify_passed = True
+            break
+
+        try:
+            vres = client.execute(
+                sandbox_id,
+                ["bash", "-lc", verify_cmd],
+                working_dir="/workspace",
+                timeout_ms=min(1800000, max(30000, timeout_s * 1000)),
+            )
+        except SandboxApiError as err:
+            state = "uncertain" if err.outcome_unknown else "failed"
+            store.update_worker(
+                swarm_id,
+                wid,
+                state=state,
+                finished=time.time(),
+                reason="verify_command execution failed: " + err.message[:400],
+            )
+            return dict(worker_id=wid, state=state, patch=None, summary=last_tail)
+
+        vcode = int(vres.get("exit_code", 1))
+        verify_output = (
+            (vres.get("stdout") or "") + "\n" + (vres.get("stderr") or "")
+        ).strip()
+        swarm_builds._append_log(
+            log_path,
+            "\n--- verify_command (attempt {}, exit={}) ---\n{}\n".format(
+                attempt + 1, vcode, verify_output[-4000:]
+            ),
+        )
+        if vcode == 0:
+            verify_passed = True
+            break
+        if attempt >= max_fix_attempts:
+            verify_passed = False
+            break
+        attempt += 1
+        current_prompt = (
+            "The verification command `{}` failed with exit code {} on attempt {}.\n\n"
+            "Fix the workspace so the verification command passes cleanly.\n\n"
+            "Output:\n```\n{}\n```\n"
+        ).format(verify_cmd, vcode, attempt, verify_output[-6000:])
+
+    if verify_cmd and not verify_passed and require_verify:
+        store.update_worker(
+            swarm_id,
+            wid,
+            state="failed",
+            exit_code=1,
+            finished=time.time(),
+            reason="verify_command failed after {} attempt(s)".format(attempt + 1),
+        )
+        return dict(worker_id=wid, state="failed", patch=None, summary=last_tail)
+
+    patch_entry = None
+    if definition.get("collect_git_patches", True):
+        try:
+            dres = client.execute(
+                sandbox_id,
+                encode_shell_script(_GIT_DIFF_COLLECT_SCRIPT),
+                working_dir="/workspace",
+                timeout_ms=60000,
+            )
+            if (
+                int(dres.get("exit_code", 1)) == 0
+                and (dres.get("stdout") or "").strip()
+            ):
+                patch_entry = _save_direct_patch(
+                    store, swarm_id, wid, dres.get("stdout") or ""
+                )
+        except SandboxApiError:
+            pass
+
+    diag = dict(
+        provider=provider,
+        execution_mode="direct",
+        attempts=attempt + 1,
+        verified=verify_passed,
+        summary=(
+            "direct {} ok ({} patch file(s))".format(
+                provider, len(patch_entry["files"]) if patch_entry else 0
+            )
+        ),
+    )
+    store.update_worker(
+        swarm_id,
+        wid,
+        state="succeeded",
+        exit_code=0,
+        finished=time.time(),
+        reason="",
+        diagnostics=diag,
+    )
+    return dict(
+        worker_id=wid,
+        state="succeeded",
+        patch=patch_entry,
+        summary=last_tail[-1200:] if last_tail else diag["summary"],
+    )
+
+
+def _run_direct_code_swarm_body(store, client, swarm_id, poll_interval=1.0):
+    """Execute a ``mode='code'`` AI coding swarm directly across StateSet Sandboxes.
+
+    Uses base64 ``/files`` staging and supervised ``/processes`` execution with
+    wave-by-wave DAG scheduling, zero local CPU/RAM reservations, git diff patch
+    fan-in, and optional closed-loop ``sandbox-rust`` verification.
+    """
+    from . import swarm_builds
+
+    swarm = store.get_swarm(swarm_id)
+    definition = swarm["definition"]
+    workers = definition["dag"]["workers"]
+    waves = definition["dag"]["waves"]
+    session_id = swarm_builds.swarm_session_id(swarm_id)
+    pool_size = max(1, min(definition["max_workers"], definition["dag"]["max_width"]))
+    keep_sandboxes = bool(definition.get("keep_sandboxes", False))
+
+    store.update_swarm(swarm_id, state="preparing", started=time.time())
+    all_sandbox_ids: List[str] = []
+    temp_snapshot: Optional[tuple] = None
+    notes: List[str] = []
+    archive_cache: Dict[str, Any] = {}
+
+    try:
+        # Prepare a CSI CoW base snapshot when fanning out >1 parallel coding sandboxes
+        base_sb_id = None
+        snap_id = None
+        if pool_size > 1:
+            try:
+                base_resp = client.create_sandbox(
+                    swarm_builds._sandbox_create_payload(
+                        definition, durable=True, session_id=session_id
+                    ),
+                    idempotency_key="buildr-direct-base-" + swarm_id,
+                )
+                base_sb_id = base_resp.get("sandbox_id") or base_resp.get("id")
+                if base_sb_id:
+                    all_sandbox_ids.append(base_sb_id)
+                    if str(base_resp.get("status") or "").lower() != "running":
+                        client.wait_for_sandbox(
+                            base_sb_id,
+                            cancel_check=lambda: store.is_cancel_requested(swarm_id),
+                        )
+                    swarm_builds._sync_workspace_into_sandbox(
+                        client,
+                        base_sb_id,
+                        definition["cwd"],
+                        sync_mode="archive",
+                        archive_cache=archive_cache,
+                    )
+                    client.execute(
+                        base_sb_id,
+                        encode_shell_script(_GIT_BASELINE_SCRIPT),
+                        working_dir="/workspace",
+                        timeout_ms=60000,
+                    )
+                    snap = client.create_snapshot(
+                        base_sb_id, name="buildr-code-" + swarm_id[:10]
+                    )
+                    snap_id = snap.get("snapshot_id") or snap.get("id")
+                    if snap_id:
+                        temp_snapshot = (base_sb_id, snap_id)
+            except SandboxApiError as err:
+                notes.append(
+                    "Direct CSI CoW base snapshot unavailable ({}); using parallel ephemeral sandboxes".format(
+                        err.code
+                    )
+                )
+                snap_id = None
+
+        store.update_swarm(swarm_id, state="running")
+        workers_by_id = {w["id"]: w for w in workers}
+        outcomes: Dict[str, str] = {}
+        upstream_outputs: Dict[str, str] = {}
+        patches: List[Dict[str, Any]] = []
+
+        def _provision_worker_sandbox(wid):
+            if snap_id and base_sb_id:
+                forked = client.fork_from_snapshot(
+                    base_sb_id,
+                    snap_id,
+                    options=swarm_builds._sandbox_create_payload(
+                        definition, durable=False, session_id=session_id
+                    ),
+                    idempotency_key="buildr-direct-fork-{}-{}".format(swarm_id, wid),
+                )
+                sb_id = forked.get("sandbox_id") or forked.get("id")
+                if not sb_id:
+                    raise SandboxApiError(
+                        "Snapshot fork returned no sandbox_id",
+                        code="INVALID_RESPONSE",
+                    )
+                all_sandbox_ids.append(sb_id)
+                if str(forked.get("status") or "").lower() != "running":
+                    client.wait_for_sandbox(
+                        sb_id,
+                        cancel_check=lambda: store.is_cancel_requested(swarm_id),
+                    )
+                return sb_id
+            created = client.create_sandbox(
+                swarm_builds._sandbox_create_payload(
+                    definition, durable=False, session_id=session_id
+                ),
+                idempotency_key="buildr-direct-sb-{}-{}".format(swarm_id, wid),
+            )
+            sb_id = created.get("sandbox_id") or created.get("id")
+            if not sb_id:
+                raise SandboxApiError(
+                    "Sandbox create returned no sandbox_id",
+                    code="INVALID_RESPONSE",
+                )
+            all_sandbox_ids.append(sb_id)
+            if str(created.get("status") or "").lower() != "running":
+                client.wait_for_sandbox(
+                    sb_id,
+                    cancel_check=lambda: store.is_cancel_requested(swarm_id),
+                )
+            swarm_builds._sync_workspace_into_sandbox(
+                client,
+                sb_id,
+                definition["cwd"],
+                sync_mode="archive",
+                archive_cache=archive_cache,
+            )
+            client.execute(
+                sb_id,
+                encode_shell_script(_GIT_BASELINE_SCRIPT),
+                working_dir="/workspace",
+                timeout_ms=60000,
+            )
+            return sb_id
+
+        def _execute_one(w):
+            wid = w["id"]
+            if store.is_cancel_requested(swarm_id):
+                store.update_worker(
+                    swarm_id,
+                    wid,
+                    state="cancelled",
+                    finished=time.time(),
+                    reason="Cancelled before provisioning",
+                )
+                return dict(worker_id=wid, state="cancelled", patch=None, summary="")
+            failed_deps = [
+                d for d in (w.get("depends_on") or []) if outcomes.get(d) != "succeeded"
+            ]
+            if failed_deps and not w.get("continue_on_failure"):
+                store.update_worker(
+                    swarm_id,
+                    wid,
+                    state="skipped",
+                    finished=time.time(),
+                    reason="Skipped due to upstream failure: " + ", ".join(failed_deps),
+                )
+                return dict(worker_id=wid, state="skipped", patch=None, summary="")
+            store.update_worker(swarm_id, wid, state="provisioning")
+            sb_id = None
+            try:
+                sb_id = _provision_worker_sandbox(wid)
+                return _run_direct_coding_worker(
+                    store,
+                    client,
+                    swarm_id,
+                    definition,
+                    w,
+                    sb_id,
+                    upstream_outputs,
+                    poll_interval=poll_interval,
+                )
+            except SandboxApiError as err:
+                state = "uncertain" if err.outcome_unknown else "failed"
+                store.update_worker(
+                    swarm_id,
+                    wid,
+                    state=state,
+                    finished=time.time(),
+                    reason="Sandbox provisioning failed: " + err.message[:400],
+                )
+                return dict(worker_id=wid, state=state, patch=None, summary="")
+            finally:
+                if sb_id and not keep_sandboxes:
+                    try:
+                        client.stop_sandbox(sb_id)
+                    except SandboxApiError:
+                        pass
+
+        for wave in waves:
+            wave_workers = [workers_by_id[wid] for wid in wave]
+            with ThreadPoolExecutor(
+                max_workers=min(pool_size, max(1, len(wave_workers)))
+            ) as pool:
+                futs = {pool.submit(_execute_one, w): w["id"] for w in wave_workers}
+                for fut in as_completed(futs):
+                    wid = futs[fut]
+                    try:
+                        res = fut.result()
+                    except Exception as exc:
+                        store.update_worker(
+                            swarm_id,
+                            wid,
+                            state="failed",
+                            finished=time.time(),
+                            reason="Direct coding worker error: " + str(exc)[:400],
+                        )
+                        res = dict(
+                            worker_id=wid, state="failed", patch=None, summary=""
+                        )
+                    outcomes[wid] = res["state"]
+                    if res.get("summary"):
+                        upstream_outputs[wid] = res["summary"]
+                    if res.get("patch"):
+                        patches.append(res["patch"])
+
+        w_states = list(outcomes.values())
+        if any(s == "uncertain" for s in w_states):
+            final_state = "uncertain"
+            reason = "One or more direct coding workers ended uncertain; inspect with `buildr swarm reconcile {}`".format(
+                swarm_id
+            )
+        elif store.is_cancel_requested(swarm_id) or any(
+            s == "cancelled" for s in w_states
+        ):
+            final_state = "cancelled"
+            reason = "Direct coding swarm cancelled"
+        elif w_states and all(s == "succeeded" for s in w_states):
+            final_state = "succeeded"
+            reason = ""
+        else:
+            final_state = "failed"
+            bad = [wid for wid, st in outcomes.items() if st != "succeeded"]
+            reason = "Failed direct coding workers: " + ", ".join(bad[:8])
+
+        row = store.get_swarm(swarm_id)
+        acc = dict(row.get("accounting") or {})
+        acc["session_id"] = session_id
+        acc["execution_mode"] = "direct"
+        acc["patches_collected"] = len(patches)
+        if notes:
+            acc["notes"] = notes
+        store.update_swarm(swarm_id, accounting=acc, patches=patches)
+
+        final_state, reason = _run_closed_loop_rust_verification(
+            store,
+            client,
+            swarm_id,
+            definition,
+            patches,
+            acc,
+            final_state,
+            reason,
+            poll_interval=poll_interval,
+        )
+
+        src = swarm.get("source") or {}
+        if definition.get("track_source"):
+            finished_src = capture_source(definition["cwd"])
+            src["finished"] = finished_src
+            if "submitted" in src:
+                src["changed_during_run"] = source_changed(
+                    src["submitted"], finished_src
+                )
+
+        store.update_swarm(
+            swarm_id,
+            state=final_state,
+            finished=time.time(),
+            reason=reason,
+            accounting=acc,
+            patches=patches,
+            source=src,
+        )
+    except SandboxApiError as err:
+        state = "uncertain" if err.outcome_unknown else "failed"
+        store.update_swarm(
+            swarm_id,
+            state=state,
+            finished=time.time(),
+            reason="Direct coding swarm error ({}): {}".format(
+                err.code, err.message[:500]
+            ),
+        )
+    except Exception as exc:
+        store.update_swarm(
+            swarm_id,
+            state="failed",
+            finished=time.time(),
+            reason="Direct coding swarm controller error: " + str(exc)[:500],
+        )
+    finally:
+        if temp_snapshot is not None:
+            try:
+                client.delete_snapshot(temp_snapshot[0], temp_snapshot[1])
+            except SandboxApiError:
+                pass
+        if not keep_sandboxes:
+            for sb_id in list(dict.fromkeys(all_sandbox_ids)):
+                try:
+                    client.stop_sandbox(sb_id)
+                except SandboxApiError:
+                    pass
+            if client.api_key:
+                swarm_builds._sweep_session_orphans(client, session_id)
+
+
 def run_code_swarm_body(store, client, swarm_id, poll_interval=2.5):
     """Execute a ``mode='code'`` AI coding swarm + optional Cloud Rust patch verification."""
     from . import swarm_builds
 
     swarm = store.get_swarm(swarm_id)
     definition = swarm["definition"]
+    if definition.get("execution_mode") == "direct":
+        _run_direct_code_swarm_body(
+            store, client, swarm_id, poll_interval=min(poll_interval, 1.5)
+        )
+        return
     ws = definition["workspace"]
     repo_url = (ws.get("git") or {}).get("remote_url") or ""
     session_id = swarm_builds.swarm_session_id(swarm_id)
@@ -1848,172 +2896,17 @@ def run_code_swarm_body(store, client, swarm_id, poll_interval=2.5):
         store.update_swarm(swarm_id, accounting=acc, patches=patches)
 
         # Optional Closed-Loop Cloud Rust Build Verification on sandbox-rust (0 local CPU)
-        rust_cfg = definition.get("rust_verify")
-        if (
-            final_state == "succeeded"
-            and definition.get("auto_verify_rust")
-            and isinstance(rust_cfg, dict)
-            and not store.is_cancel_requested(swarm_id)
-            and (patches or rust_cfg.get("verify_without_patches"))
-        ):
-            strategy = rust_cfg.get("strategy", "combined")
-            if strategy == "per_worker" and len(patches) > 1:
-                # Fan out one parallel Cloud Rust Build Swarm per coding worker's patch!
-                verify_ids: Dict[str, str] = {}
-                for p in patches:
-                    wid = str(p.get("worker_id") or "worker")
-                    vspec = dict(
-                        swarm_id=swarm_id,
-                        worker_ids=[wid],
-                        name="rust-verify-{}-{}".format(swarm_id[:8], wid)[:128],
-                        cwd=rust_cfg["cwd"],
-                        action=rust_cfg["action"],
-                        packages=rust_cfg.get("packages"),
-                        max_workers=rust_cfg["max_workers"],
-                        test_runner=rust_cfg["test_runner"],
-                        sccache=rust_cfg["sccache"],
-                        cache_mode=rust_cfg["cache_mode"],
-                        cpus=rust_cfg["cpus"],
-                        memory=rust_cfg["memory"],
-                        timeout_seconds=rust_cfg["timeout_seconds"],
-                        base_url=definition.get("base_url"),
-                    )
-                    verify_ids[wid] = create_verify_swarm(store, vspec)
-                acc["rust_verify_swarm_ids"] = list(verify_ids.values())
-                acc["rust_verify_swarm_id"] = next(iter(verify_ids.values()))
-                store.update_swarm(
-                    swarm_id,
-                    accounting=acc,
-                    reason="Verifying {} patch(es) in parallel across {} sandbox-rust swarms".format(
-                        len(patches), len(verify_ids)
-                    ),
-                )
-
-                def _run_verify_child(wid_vid):
-                    wid, vid = wid_vid
-                    swarm_builds.control(
-                        vid,
-                        client=client,
-                        poll_interval=poll_interval,
-                        state_root=store.root,
-                    )
-                    return wid, store.get_swarm(vid)
-
-                per_worker_res: Dict[str, Any] = {}
-                with ThreadPoolExecutor(
-                    max_workers=min(4, max(1, len(verify_ids)))
-                ) as vpool:
-                    vfuts = [
-                        vpool.submit(_run_verify_child, item)
-                        for item in verify_ids.items()
-                    ]
-                    for vfut in as_completed(vfuts):
-                        wid, vrow = vfut.result()
-                        per_worker_res[wid] = dict(
-                            swarm_id=vrow["id"],
-                            state=vrow["state"],
-                            verified=(vrow["state"] == "succeeded"),
-                            worker_counts=vrow["worker_counts"],
-                            reason=vrow.get("reason") or "",
-                        )
-                vstates = [entry["state"] for entry in per_worker_res.values()]
-                agg_state = (
-                    "uncertain"
-                    if any(s == "uncertain" for s in vstates)
-                    else (
-                        "succeeded"
-                        if vstates and all(s == "succeeded" for s in vstates)
-                        else (
-                            "cancelled"
-                            if any(s == "cancelled" for s in vstates)
-                            and not any(s == "failed" for s in vstates)
-                            else "failed"
-                        )
-                    )
-                )
-                acc["rust_verification"] = dict(
-                    strategy="per_worker",
-                    swarm_id=acc["rust_verify_swarm_id"],
-                    swarm_ids=list(verify_ids.values()),
-                    state=agg_state,
-                    patches_verified=sum(
-                        1 for e in per_worker_res.values() if e["verified"]
-                    ),
-                    patches_total=len(per_worker_res),
-                    per_worker=per_worker_res,
-                )
-                if agg_state != "succeeded" and rust_cfg.get(
-                    "require_rust_verification", True
-                ):
-                    final_state = agg_state
-                    failed_wids = [
-                        w for w, e in per_worker_res.items() if not e["verified"]
-                    ]
-                    reason = (
-                        "Cloud Rust per-worker patch verification failed for: "
-                        + ", ".join(failed_wids[:8])
-                    )
-                else:
-                    reason = ""
-            else:
-                verify_spec = dict(
-                    swarm_id=swarm_id,
-                    cwd=rust_cfg["cwd"],
-                    action=rust_cfg["action"],
-                    packages=rust_cfg.get("packages"),
-                    max_workers=rust_cfg["max_workers"],
-                    test_runner=rust_cfg["test_runner"],
-                    sccache=rust_cfg["sccache"],
-                    cache_mode=rust_cfg["cache_mode"],
-                    cpus=rust_cfg["cpus"],
-                    memory=rust_cfg["memory"],
-                    timeout_seconds=rust_cfg["timeout_seconds"],
-                    allow_empty_patches=bool(rust_cfg.get("verify_without_patches")),
-                    base_url=definition.get("base_url"),
-                )
-                verify_id = create_verify_swarm(store, verify_spec)
-                acc["rust_verify_swarm_id"] = verify_id
-                store.update_swarm(
-                    swarm_id,
-                    accounting=acc,
-                    reason="Verifying {} collected patch(es) in Cloud Rust Build Swarm {}".format(
-                        len(patches), verify_id
-                    ),
-                )
-                swarm_builds.control(
-                    verify_id,
-                    client=client,
-                    poll_interval=poll_interval,
-                    state_root=store.root,
-                )
-                verify_row = store.get_swarm(verify_id)
-                acc["rust_verification"] = dict(
-                    strategy="combined",
-                    swarm_id=verify_id,
-                    state=verify_row["state"],
-                    worker_counts=verify_row["worker_counts"],
-                    reason=verify_row.get("reason") or "",
-                    patches_verified=len(patches),
-                )
-                if verify_row["state"] != "succeeded" and rust_cfg.get(
-                    "require_rust_verification", True
-                ):
-                    final_state = (
-                        "uncertain"
-                        if verify_row["state"] == "uncertain"
-                        else (
-                            "cancelled"
-                            if verify_row["state"] == "cancelled"
-                            else "failed"
-                        )
-                    )
-                    reason = "Cloud Rust patch verification ({}) {}: {}".format(
-                        verify_id,
-                        verify_row["state"],
-                        verify_row.get("reason") or "check build logs",
-                    )
-                else:
-                    reason = ""
+        final_state, reason = _run_closed_loop_rust_verification(
+            store,
+            client,
+            swarm_id,
+            definition,
+            patches,
+            acc,
+            final_state,
+            reason,
+            poll_interval=poll_interval,
+        )
 
         src = swarm.get("source") or {}
         if definition.get("track_source"):
@@ -2319,6 +3212,12 @@ def _require_managed_swarm(store, swarm_id, client=None):
         )
     managed_id = str(row.get("managed_swarm_id") or "").strip()
     if not managed_id:
+        if (row.get("definition") or {}).get("execution_mode") == "direct":
+            raise ValueError(
+                "Swarm {} uses direct sandbox execution without a remote Managed Swarm ID; "
+                "inspect patches with `buildr swarm patches {} --check`, apply explicitly with `git apply`, "
+                "and open a PR with `gh pr create`".format(swarm_id, swarm_id)
+            )
         raise ValueError(
             "Swarm {} does not have a remote Managed Swarm ID yet (state={})".format(
                 swarm_id, row["state"]
@@ -2334,6 +3233,57 @@ def steer_swarm(store, swarm_id, message, worker_id=None, client=None):
     msg = str(message or "").strip()
     if not msg or len(msg) > 10000:
         raise ValueError("Steering message must be 1 to 10000 characters")
+    row = store.get_swarm(swarm_id)
+    definition = row.get("definition") or {}
+    if (
+        row["mode"] == "code"
+        and not row.get("managed_swarm_id")
+        and definition.get("execution_mode") == "direct"
+    ):
+        sandbox_client = client or SandboxClient(base_url=definition.get("base_url"))
+        target_sandboxes = []
+        for w in row.get("workers") or []:
+            if worker_id and w.get("worker_id") != worker_id:
+                continue
+            sb_id = w.get("sandbox_id")
+            if sb_id and w.get("state") == "running" and sb_id not in target_sandboxes:
+                target_sandboxes.append(sb_id)
+        acc = dict(row.get("accounting") or {})
+        history = list(acc.get("steering_history") or [])
+        history.append(dict(at=time.time(), worker_id=worker_id, message=msg[:500]))
+        acc["steering_history"] = history[-20:]
+        steering_md = (
+            "\n".join(
+                "{}. {}".format(i + 1, item["message"])
+                for i, item in enumerate(history[-20:])
+            )
+            + "\n"
+        )
+        updated_sandboxes = []
+        for sb_id in target_sandboxes:
+            sandbox_client.write_files(
+                sb_id,
+                [
+                    dict(
+                        path="/workspace/.stateset/swarm-steering.md",
+                        content=steering_md.encode("utf-8"),
+                    ),
+                    dict(
+                        path="/workspace/.stateset/swarm-steering-latest.txt",
+                        content=(msg + "\n").encode("utf-8"),
+                    ),
+                ],
+            )
+            updated_sandboxes.append(sb_id)
+        store.update_swarm(swarm_id, accounting=acc)
+        return dict(
+            swarm_id=swarm_id,
+            execution_mode="direct",
+            steered=True,
+            worker_id=worker_id,
+            updated_sandboxes=updated_sandboxes,
+        )
+
     row, managed_id, sandbox_client = _require_managed_swarm(
         store, swarm_id, client=client
     )

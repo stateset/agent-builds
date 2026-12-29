@@ -48,6 +48,7 @@ SWARM_PROFILE_TOOLS = frozenset((
     'buildr_swarm_patches',
     'buildr_swarm_steer',
     'buildr_swarm_approve',
+    'buildr_swarm_pr',
     'buildr_swarm_get',
     'buildr_swarm_list',
     'buildr_swarm_wait',
@@ -174,6 +175,7 @@ SWARM_CODE_PLAN_PROPS = dict(
     roles=dict(type='array', minItems=1, maxItems=16, items=string(128)),
     workers=dict(type='array', minItems=1, maxItems=32, items=CODING_WORKER_SCHEMA),
     provider=dict(type='string', enum=CODING_PROVIDER_ENUM, default='agy'),
+    execution_mode=dict(type='string', enum=['managed', 'direct'], default='managed'),
     model=string(128),
     effort=dict(type='string', enum=EFFORT_ENUM),
     agent_mode=dict(type='string', enum=AGENT_MODE_ENUM),
@@ -230,6 +232,7 @@ FLEET_REPO_SCHEMA = dict(
         roles=dict(type='array', minItems=1, maxItems=16, items=string(128)),
         workers=dict(type='array', minItems=1, maxItems=32, items=CODING_WORKER_SCHEMA),
         provider=dict(type='string', enum=CODING_PROVIDER_ENUM),
+        execution_mode=dict(type='string', enum=['managed', 'direct']),
         model=string(128),
         effort=dict(type='string', enum=EFFORT_ENUM),
         egress_profile=dict(type='string', enum=EGRESS_ENUM),
@@ -267,6 +270,7 @@ SWARM_FLEET_PROPS = dict(
     task=string(10000),
     focus=string(2000),
     provider=dict(type='string', enum=CODING_PROVIDER_ENUM, default='agy'),
+    execution_mode=dict(type='string', enum=['managed', 'direct'], default='managed'),
     model=string(128),
     effort=dict(type='string', enum=EFFORT_ENUM),
     egress_profile=dict(type='string', enum=EGRESS_ENUM),
@@ -442,6 +446,17 @@ TOOLS = [
         dict(swarm_id=HANDLE, message=string(10000), worker_id=string(64)), ('swarm_id', 'message'), read=False),
     tool('buildr_swarm_approve', 'Approve a paused wave gate in an active cloud coding swarm, optionally supplying a steering_prompt for the next wave.',
         dict(swarm_id=HANDLE, steering_prompt=string(10000)), ('swarm_id',), read=False),
+    tool('buildr_swarm_pr', 'Explicitly create a GitHub pull request (draft by default) from a completed Managed Coding or Fix Swarm\'s collected patches. Never auto-retried on uncertain network outcomes.',
+        dict(
+            swarm_id=HANDLE,
+            title=string(256),
+            body=string(50000),
+            base_branch=string(128),
+            branch_name=string(128),
+            repo=string(256),
+            draft=dict(type='boolean', default=True),
+            worker_ids=dict(type='array', minItems=1, maxItems=32, items=string(64)),
+        ), ('swarm_id',), read=False, idempotent=False),
     tool('buildr_swarm_rex_status', 'Read-only inspection of Rex multiplexer availability, current REX_BLOCK, connected sessions, and windows.',
         dict(server=string(256))),
     tool('buildr_swarm_rex_open', 'Explicitly open Buildr Cloud Swarms TUI (View 16) or a live swarm watcher pane/tab in Rex. Only call when the user explicitly requests opening a Rex tab or split.',
@@ -578,7 +593,7 @@ def call(name, args, read_only=False):
         )
     if name in ('buildr_swarm_get', 'buildr_swarm_list', 'buildr_swarm_wait', 'buildr_swarm_logs',
                 'buildr_swarm_cancel', 'buildr_swarm_reconcile', 'buildr_swarm_caches',
-                'buildr_swarm_patches', 'buildr_swarm_steer', 'buildr_swarm_approve'):
+                'buildr_swarm_patches', 'buildr_swarm_steer', 'buildr_swarm_approve', 'buildr_swarm_pr'):
         from . import swarm_builds
         from .swarm_store import SwarmStore
         sw_store = SwarmStore(read_only=spec['annotations']['readOnlyHint'])
@@ -624,6 +639,13 @@ def call(name, args, read_only=False):
                 return swarm_builds.approve_swarm_wave(
                     sw_store, args['swarm_id'], steering_prompt=args.get('steering_prompt')
                 )
+            if name == 'buildr_swarm_pr':
+                pr_opts = {
+                    k: args[k]
+                    for k in ('title', 'body', 'base_branch', 'branch_name', 'repo', 'draft', 'worker_ids')
+                    if k in args and args[k] is not None
+                }
+                return swarm_builds.create_swarm_pr(sw_store, args['swarm_id'], options=pr_opts)
             if name == 'buildr_swarm_cancel':
                 return compact_swarm(swarm_builds.cancel_swarm(sw_store, args['swarm_id']))
             return compact_swarm(swarm_builds.reconcile_swarm(sw_store, args['swarm_id']))
