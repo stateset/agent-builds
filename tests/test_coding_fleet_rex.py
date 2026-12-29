@@ -640,6 +640,7 @@ class CodingFleetAndRexTests(unittest.TestCase):
             self.assertIn('name = "buildr_code_fanout"', lua)
             self.assertIn('name = "buildr_swarm_verify_patches"', lua)
             self.assertIn('name = "buildr_swarm_watch"', lua)
+            self.assertIn('name = "buildr_swarm_report"', lua)
             self.assertIn('execution_mode = "string?"', lua)
             self.assertIn('inference = "string?"', lua)
         finally:
