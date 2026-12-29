@@ -116,9 +116,9 @@ Tools exposed under `buildr mcp serve --profile swarm`:
 - **Durable Cloud Execution (`request_key`)**: `buildr_swarm_code`,
   `buildr_swarm_fleet`, `buildr_swarm_verify`, `buildr_swarm_submit`,
   `buildr_swarm_fix`
-- **Monitoring & Patch Inspection (read-only)**: `buildr_swarm_get`,
+- **Monitoring, Reports & Patch Inspection (read-only)**: `buildr_swarm_get`,
   `buildr_swarm_list`, `buildr_swarm_wait`, `buildr_swarm_logs`,
-  `buildr_swarm_patches`
+  `buildr_swarm_patches`, `buildr_swarm_report`
 - **Live Operator Control**: `buildr_swarm_steer`, `buildr_swarm_approve`,
   `buildr_swarm_pr`, `buildr_swarm_cancel`, `buildr_swarm_reconcile`
 - **Rex Multiplexer**: `buildr_swarm_rex_status` (read-only),

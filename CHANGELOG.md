@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.31.0 — 2026-12-29
+
+- Added read-only executive run reporting across all swarm modes (`build`,
+  `code`, `fix`, `fleet`): CLI `buildr swarm report <SWARM_ID>` (`--format
+  markdown|json`, `--check-patches`, `--include-remote`, `--output`) and MCP
+  `buildr_swarm_report` (24th unified tool in `buildr mcp serve --profile swarm`).
+- Added bounded read-only unified diff preview to `buildr swarm patches`
+  (`--diff`, `--worker`, `--max-lines`) and MCP `buildr_swarm_patches`
+  (`include_diff=true`, `worker_id`, `max_lines`, marked `untrusted_output: true`)
+  so operators and agents can review exact diffs before running `git apply`.
+
 ## 0.30.1 — 2026-12-29
 
 - Forward validated `inference` gateway configuration onto server-side Managed

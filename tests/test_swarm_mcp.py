@@ -130,6 +130,7 @@ class SwarmMCPAndCLITests(unittest.TestCase):
                 "buildr_swarm_plan",
                 "buildr_swarm_code_plan",
                 "buildr_swarm_patches",
+                "buildr_swarm_report",
                 "buildr_swarm_get",
                 "buildr_swarm_list",
                 "buildr_swarm_wait",

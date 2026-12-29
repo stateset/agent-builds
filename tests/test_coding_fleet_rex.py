@@ -721,12 +721,29 @@ class CodingFleetAndRexTests(unittest.TestCase):
         self.assertTrue(waited["complete"])
         self.assertEqual(waited["exit_code"], 0)
 
-        # 4. Inspect patches with read-only git apply --check via MCP
+        # 4. Inspect patches with read-only git apply --check + diff preview via MCP
         patches = self._call(
-            proc, "buildr_swarm_patches", dict(swarm_id=code_id, check=True), req_id=9
+            proc,
+            "buildr_swarm_patches",
+            dict(swarm_id=code_id, check=True, include_diff=True, max_lines=50),
+            req_id=9,
         )["result"]
         self.assertFalse(patches["isError"])
         self.assertEqual(patches["structuredContent"]["check_summary"]["clean"], 1)
+        self.assertTrue(patches["structuredContent"]["untrusted_output"])
+        self.assertIn("diff --git", patches["structuredContent"]["patches"][0]["diff"])
+
+        # 4b. Generate read-only Markdown + JSON executive report via MCP
+        rep = self._call(
+            proc,
+            "buildr_swarm_report",
+            dict(swarm_id=code_id, check_patches=True),
+            req_id=91,
+        )["result"]
+        self.assertFalse(rep["isError"], rep)
+        self.assertEqual(rep["structuredContent"]["state"], "succeeded")
+        self.assertIn("0 CPU slots / 0 GiB RAM", rep["structuredContent"]["markdown"])
+        self.assertIn("CLEAN", rep["structuredContent"]["markdown"])
 
         # 5. Standalone Cloud Rust verify via MCP
         ver_sub = self._call(
@@ -852,10 +869,31 @@ class CodingFleetAndRexTests(unittest.TestCase):
         watched = json.loads(watch_res.stdout)
         self.assertEqual(watched["state"], "succeeded")
 
-        # patches --check
-        patch_res = self._run_cli("swarm", "patches", code_id, "--check", "--json")
+        # patches --check --diff + report --check-patches --output
+        patch_res = self._run_cli(
+            "swarm", "patches", code_id, "--check", "--diff", "--json"
+        )
         self.assertEqual(patch_res.returncode, 0, patch_res.stderr)
-        self.assertEqual(json.loads(patch_res.stdout)["check_summary"]["clean"], 1)
+        patch_data = json.loads(patch_res.stdout)
+        self.assertEqual(patch_data["check_summary"]["clean"], 1)
+        self.assertTrue(patch_data["untrusted_output"])
+        self.assertIn("diff --git", patch_data["patches"][0]["diff"])
+
+        report_out = self.root / "swarm-report.md"
+        rep_res = self._run_cli(
+            "swarm",
+            "report",
+            code_id,
+            "--check-patches",
+            "--output",
+            str(report_out),
+        )
+        self.assertEqual(rep_res.returncode, 0, rep_res.stderr)
+        self.assertTrue(report_out.is_file())
+        md_text = report_out.read_text(encoding="utf-8")
+        self.assertIn("# Cloud Swarm Report:", md_text)
+        self.assertIn("0 CPU slots / 0 GiB RAM", md_text)
+        self.assertIn("CLEAN", md_text)
 
         # fleet --dry-run
         fleet_dry = self._run_cli(

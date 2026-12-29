@@ -3230,21 +3230,36 @@ def run_fleet_swarm_body(store, client, swarm_id, poll_interval=2.5):
 # ---------------------------------------------------------------------------
 
 
-def inspect_swarm_patches(store, swarm_id, check=False, save_dir=None):
+def inspect_swarm_patches(
+    store,
+    swarm_id,
+    check=False,
+    save_dir=None,
+    include_diff=False,
+    worker_id=None,
+    max_lines=200,
+):
     """Inspect collected patches for a coding/fix/fleet swarm (never mutates local checkout).
 
     When ``check=True``, runs strictly read-only ``git apply --check`` against
     each patch's target repository so the operator sees cleanliness before ever
-    deciding to apply a patch manually.
+    deciding to apply a patch manually. When ``include_diff=True``, includes a
+    bounded read-only unified diff preview (marked ``untrusted_output=True``).
     """
     with store.read_snapshot():
         row = store.get_swarm(swarm_id)
     patches = [dict(p) for p in (row.get("patches") or [])]
+    if worker_id:
+        wanted = str(worker_id).strip()
+        patches = [p for p in patches if str(p.get("worker_id") or "") == wanted]
 
     dest_dir = None
     if save_dir and patches:
         dest_dir = Path(save_dir).expanduser().resolve()
         dest_dir.mkdir(parents=True, exist_ok=True)
+
+    line_cap = max(1, min(2000, int(max_lines or 200)))
+    byte_cap = 32 * 1024
 
     clean_count = 0
     conflict_count = 0
@@ -3257,6 +3272,17 @@ def inspect_swarm_patches(store, swarm_id, check=False, save_dir=None):
             copied = dest_dir / (prefix + src.name)
             shutil.copy2(str(src), str(copied))
             entry["saved_to"] = str(copied)
+        if include_diff and exists:
+            raw_bytes = src.read_bytes()
+            truncated_bytes = len(raw_bytes) > byte_cap
+            decoded = raw_bytes[:byte_cap].decode("utf-8", errors="replace")
+            all_lines = decoded.splitlines()
+            truncated_lines = len(all_lines) > line_cap
+            entry["diff"] = "\n".join(all_lines[:line_cap])
+            entry["diff_total_lines"] = len(
+                raw_bytes.decode("utf-8", errors="replace").splitlines()
+            )
+            entry["diff_truncated"] = bool(truncated_bytes or truncated_lines)
         if check and exists:
             target_cwd = entry.get("repo_cwd") or row["cwd"]
             if Path(target_cwd).is_dir():
@@ -3283,7 +3309,7 @@ def inspect_swarm_patches(store, swarm_id, check=False, save_dir=None):
                     target_cwd
                 )
 
-    result = dict(
+    result: Dict[str, Any] = dict(
         swarm_id=swarm_id,
         mode=row["mode"],
         cwd=row["cwd"],
@@ -3291,6 +3317,8 @@ def inspect_swarm_patches(store, swarm_id, check=False, save_dir=None):
         patches=patches,
         note="Patches are never auto-applied. Review and run `git apply <patch-file>` explicitly.",
     )
+    if include_diff:
+        result["untrusted_output"] = True
     if check:
         result["check_summary"] = dict(
             checked=clean_count + conflict_count,
@@ -3298,6 +3326,237 @@ def inspect_swarm_patches(store, swarm_id, check=False, save_dir=None):
             conflicts=conflict_count,
         )
     return result
+
+
+def build_swarm_report(
+    store,
+    swarm_id,
+    check_patches=False,
+    include_remote=False,
+    client=None,
+):
+    """Build a read-only structured JSON + Markdown run report for any swarm mode.
+
+    Works across ``build``, ``code`` (managed or direct), ``fix``, and ``fleet``
+    swarms without initializing or mutating local state.
+    """
+    with store.read_snapshot():
+        row = store.get_swarm(swarm_id)
+
+    acc = row.get("accounting") or {}
+    definition = row.get("definition") or {}
+    workers = list(row.get("workers") or [])
+    patch_info = inspect_swarm_patches(store, swarm_id, check=bool(check_patches))
+
+    remote_report = None
+    remote_error = None
+    managed_id = str(row.get("managed_swarm_id") or "").strip()
+    if include_remote and managed_id:
+        try:
+            sb_client = client or SandboxClient(base_url=definition.get("base_url"))
+            remote_report = sb_client.get_managed_swarm_report(managed_id, fmt="json")
+        except SandboxApiError as err:
+            remote_error = str(err)[:400]
+
+    md: List[str] = [
+        "# Cloud Swarm Report: `{}` ({})".format(row["id"], row["name"]),
+        "",
+        "| Field | Value |",
+        "| --- | --- |",
+        "| Mode | `{}`{} |".format(
+            row["mode"],
+            (
+                " (`execution_mode={}`)".format(acc["execution_mode"])
+                if acc.get("execution_mode")
+                else ""
+            ),
+        ),
+        "| State | **{}** |".format(row["state"]),
+        "| Elapsed | {:.2f}s |".format(float(row.get("elapsed_seconds") or 0.0)),
+        "| Repository | `{}` |".format(row["cwd"]),
+        "| Local Reservations | **0 CPU slots / 0 GiB RAM** |",
+        "| Cloud Sizing | {} worker(s) x {} vCPU / {} |".format(
+            acc.get("cloud_workers", row.get("worker_total", len(workers))),
+            acc.get("cloud_vcpus_per_worker", definition.get("cpus", "?")),
+            acc.get("cloud_memory_per_worker", definition.get("memory", "?")),
+        ),
+    ]
+    if acc.get("provider"):
+        md.append("| Coding Provider | `{}` |".format(acc["provider"]))
+    if acc.get("preset"):
+        md.append("| Preset | `{}` |".format(acc["preset"]))
+    if acc.get("inference_providers"):
+        md.append(
+            "| Inference Gateway | `{}` (zero raw keys in pod) |".format(
+                ", ".join(str(p) for p in acc["inference_providers"])
+            )
+        )
+    if managed_id:
+        md.append("| Remote Managed Swarm | `{}` |".format(managed_id))
+    if row.get("reason"):
+        md.append("| Reason | {} |".format(str(row["reason"]).replace("|", "\\|")))
+
+    if workers:
+        md.extend(
+            [
+                "",
+                "## Workers ({})".format(len(workers)),
+                "",
+                "| Wave | Worker | State | Exit | Elapsed | Summary |",
+                "| --- | --- | --- | --- | --- | --- |",
+            ]
+        )
+        for w in workers:
+            diag = w.get("diagnostics") or {}
+            summary = str(diag.get("summary") or w.get("reason") or "-").replace(
+                "|", "\\|"
+            )[:120]
+            exit_str = "-" if w.get("exit_code") is None else str(w["exit_code"])
+            md.append(
+                "| {} | `{}` | {} | {} | {:.1f}s | {} |".format(
+                    w.get("wave", 0),
+                    w["worker_id"],
+                    w["state"],
+                    exit_str,
+                    float(w.get("elapsed_seconds") or 0.0),
+                    summary,
+                )
+            )
+
+    rust_ver = acc.get("rust_verification")
+    if isinstance(rust_ver, dict):
+        md.extend(["", "## Cloud Rust Patch Verification (`sandbox-rust`)", ""])
+        if rust_ver.get("strategy") == "per_worker" and isinstance(
+            rust_ver.get("per_worker"), dict
+        ):
+            md.append(
+                "- Strategy: `per_worker` ({}/{} verified, aggregate state: **{}**)".format(
+                    rust_ver.get("patches_verified", 0),
+                    rust_ver.get("patches_total", len(rust_ver["per_worker"])),
+                    rust_ver.get("state", "?"),
+                )
+            )
+            for wid, entry in sorted(rust_ver["per_worker"].items()):
+                md.append(
+                    "  - `{}` -> `{}` (**{}**)".format(
+                        wid, entry.get("swarm_id", "?"), entry.get("state", "?")
+                    )
+                )
+        else:
+            md.append(
+                "- Strategy: `combined` | Rust Swarm: `{}` | State: **{}** | Patches verified: {}".format(
+                    rust_ver.get("swarm_id", "?"),
+                    rust_ver.get("state", "?"),
+                    rust_ver.get("patches_verified", 0),
+                )
+            )
+
+    if isinstance(acc.get("fleet_summary"), dict):
+        fs = acc["fleet_summary"]
+        md.extend(
+            [
+                "",
+                "## Multi-Repo Fleet Summary",
+                "",
+                "- Total repos: {} ({} succeeded, {} failed, {} cancelled, {} uncertain)".format(
+                    fs.get("total_repos", 0),
+                    fs.get("succeeded", 0),
+                    fs.get("failed", 0),
+                    fs.get("cancelled", 0),
+                    fs.get("uncertain", 0),
+                ),
+                "- Total patches collected: {}".format(fs.get("total_patches", 0)),
+            ]
+        )
+
+    patches = patch_info["patches"]
+    if patches:
+        md.extend(
+            [
+                "",
+                "## Collected Patches ({})".format(len(patches)),
+                "",
+                "| Worker | Files | Lines | Size | SHA-256 | Local Check | Path |",
+                "| --- | --- | --- | --- | --- | --- | --- |",
+            ]
+        )
+        for p in patches:
+            files_str = ", ".join(p.get("files") or [])[:80] or "-"
+            lines_str = "+{}/-{}".format(
+                int(p.get("lines_added") or 0), int(p.get("lines_removed") or 0)
+            )
+            if "clean_apply" in p:
+                check_str = "CLEAN" if p["clean_apply"] else "CONFLICT"
+            else:
+                check_str = "not checked"
+            label = (
+                "{}:{}".format(p["repo_id"], p["worker_id"])
+                if p.get("repo_id")
+                else p["worker_id"]
+            )
+            md.append(
+                "| `{}` | `{}` | {} | {} B | `{}` | {} | `{}` |".format(
+                    label,
+                    files_str,
+                    lines_str,
+                    p.get("bytes", 0),
+                    str(p.get("sha256") or "")[:12],
+                    check_str,
+                    p.get("local_path", ""),
+                )
+            )
+        md.extend(
+            [
+                "",
+                "> Patches are never auto-applied. Preview diffs with "
+                "`buildr swarm patches {} --check --diff` before running `git apply <patch-file>`.".format(
+                    swarm_id
+                ),
+            ]
+        )
+
+    if remote_error:
+        md.extend(["", "> Remote report fetch note: " + remote_error])
+
+    markdown = "\n".join(md) + "\n"
+    report: Dict[str, Any] = dict(
+        swarm_id=row["id"],
+        name=row["name"],
+        mode=row["mode"],
+        execution_mode=acc.get("execution_mode"),
+        state=row["state"],
+        complete=row["complete"],
+        elapsed_seconds=row.get("elapsed_seconds", 0.0),
+        cwd=row["cwd"],
+        local_reservations=row["local_reservations"],
+        worker_counts=row["worker_counts"],
+        worker_total=row["worker_total"],
+        workers=[
+            dict(
+                worker_id=w["worker_id"],
+                wave=w.get("wave", 0),
+                state=w["state"],
+                exit_code=w.get("exit_code"),
+                elapsed_seconds=w.get("elapsed_seconds", 0.0),
+                summary=(w.get("diagnostics") or {}).get("summary")
+                or w.get("reason")
+                or "",
+            )
+            for w in workers
+        ],
+        patches=patch_info,
+        rust_verification=rust_ver if isinstance(rust_ver, dict) else None,
+        fleet_summary=acc.get("fleet_summary"),
+        inference_providers=acc.get("inference_providers") or [],
+        managed_swarm_id=managed_id or None,
+        reason=row.get("reason") or "",
+        markdown=markdown,
+    )
+    if remote_report is not None:
+        report["remote_report"] = remote_report
+    if remote_error is not None:
+        report["remote_report_error"] = remote_error
+    return report
 
 
 def _require_managed_swarm(store, swarm_id, client=None):

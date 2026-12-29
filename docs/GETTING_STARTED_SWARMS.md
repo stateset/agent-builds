@@ -240,8 +240,11 @@ buildr swarm approve <SWARM_ID> --message "Design looks good, proceed to impleme
 After completion — **review before applying**:
 
 ```sh
-# 1. Inspect collected patches and dry-run `git apply --check` (read-only!)
-buildr swarm patches <SWARM_ID> --check
+# 1. Inspect collected patches, preview diffs, and dry-run `git apply --check` (read-only!)
+buildr swarm patches <SWARM_ID> --check --diff
+
+# 1b. Export a shareable Markdown/JSON run report (works for build, code, fix, and fleet swarms)
+buildr swarm report <SWARM_ID> --check-patches --output swarm-report.md
 
 # 2. (Optional) Re-verify any swarm's patches on sandbox-rust with custom cargo flags
 buildr swarm verify <SWARM_ID> --action verify --release --test-runner auto --sccache auto
@@ -296,9 +299,9 @@ buildr swarm patches <FLEET_ID> --check
 
 ## 5. Using the Unified MCP Server (AI Assistants & Agents)
 
-`buildr mcp serve --profile swarm` exposes **23 unified tools** covering Rust
-build swarms, AI coding swarms, multi-repo fleets, patch verification, live
-steering/approval/PRs, and Rex.
+`buildr mcp serve --profile swarm` exposes **24 unified tools** covering Rust
+build swarms, AI coding swarms, multi-repo fleets, patch verification, run
+reports, live steering/approval/PRs, and Rex.
 
 ### Generate client config
 
@@ -313,13 +316,13 @@ buildr mcp config --client claude-code --profile swarm --allow-root /home/dom
 buildr mcp config --client codex --profile swarm --allow-root /home/dom
 ```
 
-### All 23 MCP Tools
+### All 24 MCP Tools
 
 | Category | Tools |
 | --- | --- |
 | **Health & Offline Planning** *(read-only)* | `buildr_swarm_doctor`, `buildr_swarm_presets`, `buildr_swarm_plan`, `buildr_swarm_code_plan`, `buildr_swarm_caches`, `buildr_submission` |
 | **Durable Cloud Execution** *(requires `request_key`)* | `buildr_swarm_submit`, `buildr_swarm_code`, `buildr_swarm_fleet`, `buildr_swarm_verify`, `buildr_swarm_fix` |
-| **Monitoring & Patch Inspection** *(read-only)* | `buildr_swarm_get`, `buildr_swarm_list`, `buildr_swarm_wait`, `buildr_swarm_logs`, `buildr_swarm_patches` |
+| **Monitoring, Reports & Patch Inspection** *(read-only)* | `buildr_swarm_get`, `buildr_swarm_list`, `buildr_swarm_wait`, `buildr_swarm_logs`, `buildr_swarm_patches`, `buildr_swarm_report` |
 | **Live Operator Control** | `buildr_swarm_steer`, `buildr_swarm_approve`, `buildr_swarm_pr`, `buildr_swarm_cancel`, `buildr_swarm_reconcile` |
 | **Rex Multiplexer** | `buildr_swarm_rex_status` *(read-only)*, `buildr_swarm_rex_open` *(explicit tab/split)* |
 
