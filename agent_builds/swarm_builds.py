@@ -3499,6 +3499,7 @@ def format_swarm_lines(swarm):
 from .coding_swarms import (  # noqa: E402
     VALID_CODING_PRESETS,
     VALID_EGRESS_PROFILES,
+    VALID_EXECUTION_MODES,
     VALID_FLEET_KINDS,
     VALID_SIDECAR_SERVICES,
     analyze_coding_dag,

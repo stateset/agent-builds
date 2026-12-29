@@ -16,6 +16,11 @@ local CPU/RAM slots**.
      `feature-ship`, `bug-triage`, `pr-hardening`, `commerce-ops`) or custom
      DAG worker manifests (`depends_on`, per-worker provider/model/effort/egress,
      hard USD/token budgets, wave approval gates, sidecars).
+   - Supports both **Managed Cloud Swarms** (`--execution-mode managed`, default)
+     and **Direct Cloud Sandbox Fan-Out** (`--direct` / `--execution-mode direct`,
+     wave-by-wave Buildr orchestration directly over StateSet Sandboxes via
+     base64 `/files` staging and supervised `/processes`, ideal for any backend
+     or custom harness workflows).
    - Collects unified git diffs locally under
      `~/.local/state/agent-builds/swarms/<id>/patches/` — **never auto-mutates
      your local checkout**.
@@ -108,7 +113,7 @@ Tools exposed under `buildr mcp serve --profile swarm`:
   `buildr_swarm_list`, `buildr_swarm_wait`, `buildr_swarm_logs`,
   `buildr_swarm_patches`
 - **Live Operator Control**: `buildr_swarm_steer`, `buildr_swarm_approve`,
-  `buildr_swarm_cancel`, `buildr_swarm_reconcile`
+  `buildr_swarm_pr`, `buildr_swarm_cancel`, `buildr_swarm_reconcile`
 - **Rex Multiplexer**: `buildr_swarm_rex_status` (read-only),
   `buildr_swarm_rex_open` (explicit tab/split launch)
 

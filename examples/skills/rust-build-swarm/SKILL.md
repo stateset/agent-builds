@@ -46,7 +46,8 @@ the `buildr swarm ...` CLI, or Rex (`buildr swarm rex ...`) to:
 
 2. **Fan out coding agents (single repo or multi-repo fleet)**:
    - Single repo: call `buildr_swarm_code` with a unique `request_key`, `cwd`,
-     `preset`/`workers`/`subtasks`/`task`, `provider`, `budget_usd`, and optionally
+     `preset`/`workers`/`subtasks`/`task`, `provider`, `budget_usd`, optional
+     `execution_mode: "managed"|"direct"`, and optionally
      `auto_verify_rust: true` (`rust_action: "verify"`,
      `rust_test_runner: "auto"`, `rust_verify_strategy: "combined"|"per_worker"`).
    - Multi-repo fleet: call `buildr_swarm_fleet` with `request_key`, `repos`
@@ -56,8 +57,9 @@ the `buildr swarm ...` CLI, or Rex (`buildr swarm rex ...`) to:
 3. **Monitor, steer, approve, inspect & verify patches**:
    - Poll read-only with `buildr_swarm_wait` / `buildr_swarm_get` /
      `buildr_swarm_logs`.
-   - Live control: `buildr_swarm_steer` (inject instructions) and
-     `buildr_swarm_approve` (unblock a paused wave gate).
+   - Live control: `buildr_swarm_steer` (inject instructions),
+     `buildr_swarm_approve` (unblock a paused wave gate), and `buildr_swarm_pr`
+     (explicit draft PR creation, never auto-retried).
    - Inspect collected patches & dry-run local cleanliness (`git apply --check`,
      never mutates checkout): `buildr_swarm_patches` with `check: true`.
    - Standalone Cloud Rust verification of any coding/fix swarm's patches:

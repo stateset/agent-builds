@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.29.0 — 2026-12-28
+
+- Added **Direct Cloud Sandbox Coding Engine** (`execution_mode="direct"` /
+  CLI `--direct` / `--execution-mode direct`) for `buildr swarm code`,
+  `buildr swarm fanout`, `buildr swarm fleet`, and MCP `buildr_swarm_code` /
+  `buildr_swarm_fleet`: fans out AI coding agents (`agy`, `claude-code`,
+  `codex`, `gemini-cli`, `opencode`) wave-by-wave directly across isolated
+  StateSet Sandboxes via base64 `/files` staging and supervised `/processes`,
+  with CSI CoW base snapshots (falling back to parallel ephemeral sandboxes),
+  verify-fix-retry oracle loops, live steering, clean unified git diff patch
+  fan-in (excluding `.stateset/` and `.buildr/`), and closed-loop
+  `sandbox-rust` patch verification (`0` local CPU/RAM slots).
+- Expanded `buildr mcp serve --profile swarm` to **23 unified tools** by adding
+  `buildr_swarm_pr` (explicit opt-in draft PR creation from a completed Managed
+  Coding or Fix Swarm, never auto-retried) and exposing `execution_mode` on
+  `buildr_swarm_code_plan`, `buildr_swarm_code`, and `buildr_swarm_fleet`.
+
 ## 0.28.2 — 2026-12-28
 
 - Default durable base sandbox `workspace_size` for Managed Coding Swarms

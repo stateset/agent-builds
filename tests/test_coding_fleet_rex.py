@@ -749,6 +749,32 @@ class CodingFleetAndRexTests(unittest.TestCase):
         self.assertFalse(rex_open["isError"], rex_open)
         self.assertEqual(rex_open["structuredContent"]["block_id"], "blk-split-7")
 
+        # 7. Explicit PR creation via MCP (draft by default)
+        pr_res = self._call(
+            proc,
+            "buildr_swarm_pr",
+            dict(swarm_id=code_id, title="Fix compile error via swarm"),
+            req_id=13,
+        )["result"]
+        self.assertFalse(pr_res["isError"], pr_res)
+        pr_info = pr_res["structuredContent"]["pull_request"]
+        self.assertIn("github.com", pr_info.get("url") or pr_info.get("pr_url") or "")
+
+        # 8. Direct execution mode offline plan via MCP
+        dplan = self._call(
+            proc,
+            "buildr_swarm_code_plan",
+            dict(
+                cwd=str(self.rust_repo),
+                task="Fix compile error",
+                execution_mode="direct",
+                auto_verify_rust=True,
+            ),
+            req_id=14,
+        )["result"]
+        self.assertFalse(dplan["isError"], dplan)
+        self.assertEqual(dplan["structuredContent"]["execution_mode"], "direct")
+
     def test_cli_coding_fleet_verify_rex_and_mcp_config(self):
         # presets
         p_res = self._run_cli("swarm", "presets", "--json")
@@ -948,6 +974,135 @@ class CodingFleetAndRexTests(unittest.TestCase):
                 (self.rust_repo / "src" / "lib.rs").read_text(encoding="utf-8"),
                 "// COMPILE_ERROR\n",
             )
+        finally:
+            store.close()
+
+    def test_direct_execution_mode_multi_wave_verify_retry_and_rust_patch_verification(
+        self,
+    ):
+        # Create a deterministic fake `agy` CLI script that:
+        # - On worker `fixer` attempt 1: writes a partial fix (missing sentinel), failing verify_command
+        # - On worker `fixer` attempt 2 (--continue): finishes fixing src/lib.rs cleanly
+        # - On wave-1 worker `reviewer`: verifies upstream context was staged into prompt.md
+        fake_bin = self.root / "direct-bin"
+        fake_bin.mkdir(exist_ok=True)
+        fake_agy = fake_bin / "agy"
+        fake_agy.write_text(
+            "#!/usr/bin/env python3\n"
+            "import os, pathlib, sys\n"
+            "args = sys.argv[1:]\n"
+            "wid = os.environ.get('STATESET_WORKER_ID', '')\n"
+            "continued = '--continue' in args\n"
+            "prompt = args[-1] if args else ''\n"
+            "if wid == 'fixer':\n"
+            "    if not continued:\n"
+            "        pathlib.Path('src/lib.rs').write_text('pub fn fixed() -> i32 { 1 }\\n', encoding='utf-8')\n"
+            '        print(\'{"type":"result","result":"Attempt 1 wrote partial fix"}\')\n'
+            "    else:\n"
+            "        pathlib.Path('src/lib.rs').write_text('pub fn fixed() -> i32 { 42 }\\n', encoding='utf-8')\n"
+            '        print(\'{"type":"result","result":"Attempt 2 fixed value to 42"}\')\n'
+            "elif wid == 'reviewer':\n"
+            "    assert 'Upstream Worker Context' in prompt, prompt\n"
+            "    assert 'Attempt 2 fixed value to 42' in prompt, prompt\n"
+            '    print(\'{"type":"result","result":"Reviewed fixer patch OK"}\')\n',
+            encoding="utf-8",
+        )
+        fake_agy.chmod(0o755)
+
+        client = SandboxClient(base_url=self.server.url, api_key="sk-mock-stateset")
+        store = SwarmStore(self.state)
+        try:
+            code_id = swarm_builds.create_code_swarm(
+                store,
+                dict(
+                    cwd=str(self.rust_repo),
+                    execution_mode="direct",
+                    provider="agy",
+                    env=dict(
+                        PATH=str(fake_bin) + os.pathsep + os.environ.get("PATH", "")
+                    ),
+                    workers=[
+                        dict(
+                            id="fixer",
+                            role="implementer",
+                            prompt="Fix src/lib.rs so fixed() returns 42",
+                            verify_command="grep -q '42' src/lib.rs",
+                            max_fix_attempts=2,
+                        ),
+                        dict(
+                            id="reviewer",
+                            role="reviewer",
+                            depends_on=["fixer"],
+                            prompt="Confirm the fixer summary",
+                        ),
+                    ],
+                    auto_verify_rust=True,
+                    rust_action="check",
+                    rust_cache_mode="none",
+                ),
+            )
+            swarm_builds.control(
+                code_id, client=client, poll_interval=0.02, state_root=self.state
+            )
+            res = store.get_swarm(code_id)
+            self.assertEqual(res["state"], "succeeded", res)
+            self.assertEqual(res["accounting"]["execution_mode"], "direct")
+            self.assertEqual(res["managed_swarm_id"], "")
+            self.assertEqual(res["local_reservations"]["cpu_slots"], 0)
+            self.assertEqual(res["local_reservations"]["memory_gb"], 0)
+
+            workers_by_id = {w["worker_id"]: w for w in res["workers"]}
+            self.assertEqual(workers_by_id["fixer"]["state"], "succeeded")
+            self.assertEqual(workers_by_id["fixer"]["diagnostics"]["attempts"], 2)
+            self.assertTrue(workers_by_id["fixer"]["diagnostics"]["verified"])
+            self.assertEqual(workers_by_id["reviewer"]["state"], "succeeded")
+
+            # Real git diff patch collected (excluding .stateset/) and verified in sandbox-rust!
+            self.assertEqual(len(res["patches"]), 1)
+            patch = res["patches"][0]
+            self.assertEqual(patch["worker_id"], "fixer")
+            self.assertEqual(patch["files"], ["src/lib.rs"])
+            patch_text = Path(patch["local_path"]).read_text(encoding="utf-8")
+            self.assertIn("pub fn fixed() -> i32 { 42 }", patch_text)
+            self.assertNotIn(".stateset", patch_text)
+
+            rv = res["accounting"]["rust_verification"]
+            self.assertEqual(rv["state"], "succeeded")
+            self.assertEqual(rv["patches_verified"], 1)
+
+            # Read-only git apply --check is CLEAN and local checkout is untouched!
+            checked = swarm_builds.inspect_swarm_patches(store, code_id, check=True)
+            self.assertEqual(checked["check_summary"]["clean"], 1)
+            self.assertEqual(
+                (self.rust_repo / "src" / "lib.rs").read_text(encoding="utf-8"),
+                "// COMPILE_ERROR\n",
+            )
+
+            # All direct sandboxes cleaned up with zero leaks
+            active_sbs = [
+                sb for sb in self.server.state.sandboxes.values() if not sb["stopped"]
+            ]
+            self.assertEqual(active_sbs, [])
+
+            # create_swarm_pr on a direct swarm gives clear guidance instead of crashing
+            with self.assertRaises(ValueError) as ctx:
+                swarm_builds.create_swarm_pr(store, code_id, client=client)
+            self.assertIn("direct sandbox execution", str(ctx.exception))
+
+            # CLI --direct flag works cleanly with --plan
+            cli_plan = self._run_cli(
+                "swarm",
+                "fanout",
+                "--cwd",
+                str(self.rust_repo),
+                "--task",
+                "Fix compile error",
+                "--direct",
+                "--plan",
+                "--json",
+            )
+            self.assertEqual(cli_plan.returncode, 0, cli_plan.stderr)
+            self.assertEqual(json.loads(cli_plan.stdout)["execution_mode"], "direct")
         finally:
             store.close()
 

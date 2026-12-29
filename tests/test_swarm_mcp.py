@@ -406,6 +406,9 @@ class SwarmMCPAndCLITests(unittest.TestCase):
             swarm_cli._VALID_RUST_VERIFY_STRATEGIES,
             coding_swarms.VALID_RUST_VERIFY_STRATEGIES,
         )
+        self.assertEqual(
+            swarm_cli._VALID_EXECUTION_MODES, coding_swarms.VALID_EXECUTION_MODES
+        )
         self.assertEqual(swarm_cli._VALID_REX_SPLITS, rex.VALID_SPLIT_DIRECTIONS)
 
 
