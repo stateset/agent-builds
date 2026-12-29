@@ -16,6 +16,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import threading
 import time
 from typing import Any, Dict, List, Optional
 
@@ -1647,6 +1648,8 @@ def prepare_managed_base_sandbox(store, client, swarm_id, definition):
 
     use_remote_repo = bool(repo_url and dirty is False)
     base_sandbox_id = None
+    sync_mode_used = "remote_repo" if use_remote_repo else "pending"
+    sync_bytes_used = 0
     if not use_remote_repo:
         try:
             sb_resp = client.create_sandbox(
@@ -1666,9 +1669,11 @@ def prepare_managed_base_sandbox(store, client, swarm_id, definition):
                     base_sandbox_id,
                     cancel_check=lambda: store.is_cancel_requested(swarm_id),
                 )
-            swarm_builds._sync_workspace_into_sandbox(
+            sync_info = swarm_builds._sync_workspace_into_sandbox(
                 client, base_sandbox_id, definition["cwd"], sync_mode="archive"
             )
+            sync_mode_used = str(sync_info.get("sync_mode") or "archive")
+            sync_bytes_used = int(sync_info.get("uploaded_bytes") or 0)
             init_git = "\n".join(
                 [
                     "set -euo pipefail",
@@ -1706,8 +1711,20 @@ def prepare_managed_base_sandbox(store, client, swarm_id, definition):
                     )
                 )
                 use_remote_repo = True
+                sync_mode_used = "remote_repo"
+                sync_bytes_used = 0
             else:
                 raise
+
+    try:
+        cur_row = store.get_swarm(swarm_id)
+        cur_acc = dict(cur_row.get("accounting") or {})
+        if sync_mode_used != "pending":
+            cur_acc["sync_mode"] = sync_mode_used
+            cur_acc["sync_bytes"] = sync_bytes_used
+            store.update_swarm(swarm_id, accounting=cur_acc)
+    except ValueError:
+        pass
 
     return base_sandbox_id, use_remote_repo, resolved_image, notes
 
@@ -2469,6 +2486,8 @@ def _run_direct_code_swarm_body(store, client, swarm_id, poll_interval=1.0):
         # Prepare a CSI CoW base snapshot when fanning out >1 parallel coding sandboxes
         base_sb_id = None
         snap_id = None
+        direct_sync_lock = threading.Lock()
+        direct_sync_state: Dict[str, Any] = dict(mode="pending", bytes=0)
         if pool_size > 1:
             try:
                 base_resp = client.create_sandbox(
@@ -2485,12 +2504,18 @@ def _run_direct_code_swarm_body(store, client, swarm_id, poll_interval=1.0):
                             base_sb_id,
                             cancel_check=lambda: store.is_cancel_requested(swarm_id),
                         )
-                    swarm_builds._sync_workspace_into_sandbox(
+                    base_sync_info = swarm_builds._sync_workspace_into_sandbox(
                         client,
                         base_sb_id,
                         definition["cwd"],
                         sync_mode="archive",
                         archive_cache=archive_cache,
+                    )
+                    direct_sync_state["bytes"] += int(
+                        base_sync_info.get("uploaded_bytes") or 0
+                    )
+                    direct_sync_state["mode"] = str(
+                        base_sync_info.get("sync_mode") or "archive"
                     )
                     client.execute(
                         base_sb_id,
@@ -2504,6 +2529,7 @@ def _run_direct_code_swarm_body(store, client, swarm_id, poll_interval=1.0):
                     snap_id = snap.get("snapshot_id") or snap.get("id")
                     if snap_id:
                         temp_snapshot = (base_sb_id, snap_id)
+                        direct_sync_state["mode"] = "snapshot_fork"
             except SandboxApiError as err:
                 notes.append(
                     "Direct CSI CoW base snapshot unavailable ({}); using parallel ephemeral sandboxes".format(
@@ -2559,13 +2585,19 @@ def _run_direct_code_swarm_body(store, client, swarm_id, poll_interval=1.0):
                     sb_id,
                     cancel_check=lambda: store.is_cancel_requested(swarm_id),
                 )
-            swarm_builds._sync_workspace_into_sandbox(
+            sync_info = swarm_builds._sync_workspace_into_sandbox(
                 client,
                 sb_id,
                 definition["cwd"],
                 sync_mode="archive",
                 archive_cache=archive_cache,
             )
+            with direct_sync_lock:
+                direct_sync_state["bytes"] += int(sync_info.get("uploaded_bytes") or 0)
+                if direct_sync_state["mode"] == "pending":
+                    direct_sync_state["mode"] = str(
+                        sync_info.get("sync_mode") or "archive"
+                    )
             client.execute(
                 sb_id,
                 encode_shell_script(_GIT_BASELINE_SCRIPT),
@@ -2679,6 +2711,12 @@ def _run_direct_code_swarm_body(store, client, swarm_id, poll_interval=1.0):
         acc["session_id"] = session_id
         acc["execution_mode"] = "direct"
         acc["patches_collected"] = len(patches)
+        if direct_sync_state["mode"] != "pending":
+            acc["sync_mode"] = direct_sync_state["mode"]
+            acc["sync_bytes"] = direct_sync_state["bytes"]
+        if snap_id:
+            acc["base_snapshot_id"] = str(snap_id)
+            acc["forked"] = True
         if notes:
             acc["notes"] = notes
         store.update_swarm(swarm_id, accounting=acc, patches=patches)
@@ -2981,6 +3019,12 @@ def run_code_swarm_body(store, client, swarm_id, poll_interval=2.5):
         acc["awaiting_approval"] = False
         if resolved_image:
             acc["cloud_image"] = resolved_image
+        pool = remote.get("sandbox_pool")
+        if isinstance(pool, dict):
+            if pool.get("base_snapshot_id"):
+                acc["base_snapshot_id"] = str(pool["base_snapshot_id"])
+            if "forked" in pool:
+                acc["forked"] = bool(pool.get("forked"))
         if isinstance(remote.get("budget"), dict):
             acc["budget"] = remote["budget"]
         if isinstance(remote.get("patches_summary"), dict):
@@ -3328,6 +3372,14 @@ def inspect_swarm_patches(
     return result
 
 
+def _md_cell(value, max_chars=None):
+    """Sanitize arbitrary text for a single-line GitHub-Flavored Markdown table cell."""
+    text = re.sub(r"\s+", " ", str(value or "")).strip()
+    if max_chars is not None and len(text) > max_chars:
+        text = text[: max(1, max_chars - 3)].rstrip() + "..."
+    return text.replace("|", "\\|")
+
+
 def build_swarm_report(
     store,
     swarm_id,
@@ -3359,7 +3411,7 @@ def build_swarm_report(
             remote_error = str(err)[:400]
 
     md: List[str] = [
-        "# Cloud Swarm Report: `{}` ({})".format(row["id"], row["name"]),
+        "# Cloud Swarm Report: `{}` ({})".format(row["id"], _md_cell(row["name"])),
         "",
         "| Field | Value |",
         "| --- | --- |",
@@ -3373,7 +3425,7 @@ def build_swarm_report(
         ),
         "| State | **{}** |".format(row["state"]),
         "| Elapsed | {:.2f}s |".format(float(row.get("elapsed_seconds") or 0.0)),
-        "| Repository | `{}` |".format(row["cwd"]),
+        "| Repository | `{}` |".format(_md_cell(row["cwd"])),
         "| Local Reservations | **0 CPU slots / 0 GiB RAM** |",
         "| Cloud Sizing | {} worker(s) x {} vCPU / {} |".format(
             acc.get("cloud_workers", row.get("worker_total", len(workers))),
@@ -3381,20 +3433,33 @@ def build_swarm_report(
             acc.get("cloud_memory_per_worker", definition.get("memory", "?")),
         ),
     ]
+    sync_mode = str(acc.get("sync_mode") or "").strip()
+    sync_bytes = int(acc.get("sync_bytes") or 0)
+    if sync_mode and sync_mode != "pending":
+        sync_label = "`{}` ({:,} B)".format(_md_cell(sync_mode), sync_bytes)
+        if acc.get("forked") and acc.get("base_snapshot_id"):
+            sync_label += " / CSI CoW `{}`".format(_md_cell(acc["base_snapshot_id"]))
+        md.append("| Workspace Sync | {} |".format(sync_label))
+    elif acc.get("forked") and acc.get("base_snapshot_id"):
+        md.append(
+            "| Workspace Sync | CSI CoW `{}` |".format(
+                _md_cell(acc["base_snapshot_id"])
+            )
+        )
     if acc.get("provider"):
-        md.append("| Coding Provider | `{}` |".format(acc["provider"]))
+        md.append("| Coding Provider | `{}` |".format(_md_cell(acc["provider"])))
     if acc.get("preset"):
-        md.append("| Preset | `{}` |".format(acc["preset"]))
+        md.append("| Preset | `{}` |".format(_md_cell(acc["preset"])))
     if acc.get("inference_providers"):
         md.append(
             "| Inference Gateway | `{}` (zero raw keys in pod) |".format(
-                ", ".join(str(p) for p in acc["inference_providers"])
+                _md_cell(", ".join(str(p) for p in acc["inference_providers"]))
             )
         )
     if managed_id:
-        md.append("| Remote Managed Swarm | `{}` |".format(managed_id))
+        md.append("| Remote Managed Swarm | `{}` |".format(_md_cell(managed_id)))
     if row.get("reason"):
-        md.append("| Reason | {} |".format(str(row["reason"]).replace("|", "\\|")))
+        md.append("| Reason | {} |".format(_md_cell(row["reason"], max_chars=400)))
 
     if workers:
         md.extend(
@@ -3408,14 +3473,15 @@ def build_swarm_report(
         )
         for w in workers:
             diag = w.get("diagnostics") or {}
-            summary = str(diag.get("summary") or w.get("reason") or "-").replace(
-                "|", "\\|"
-            )[:120]
+            summary = (
+                _md_cell(diag.get("summary") or w.get("reason") or "-", max_chars=120)
+                or "-"
+            )
             exit_str = "-" if w.get("exit_code") is None else str(w["exit_code"])
             md.append(
                 "| {} | `{}` | {} | {} | {:.1f}s | {} |".format(
                     w.get("wave", 0),
-                    w["worker_id"],
+                    _md_cell(w["worker_id"]),
                     w["state"],
                     exit_str,
                     float(w.get("elapsed_seconds") or 0.0),
@@ -3496,13 +3562,13 @@ def build_swarm_report(
             )
             md.append(
                 "| `{}` | `{}` | {} | {} B | `{}` | {} | `{}` |".format(
-                    label,
-                    files_str,
+                    _md_cell(label),
+                    _md_cell(files_str, max_chars=80) or "-",
                     lines_str,
                     p.get("bytes", 0),
                     str(p.get("sha256") or "")[:12],
                     check_str,
-                    p.get("local_path", ""),
+                    _md_cell(p.get("local_path", "")),
                 )
             )
         md.extend(
@@ -3516,7 +3582,7 @@ def build_swarm_report(
         )
 
     if remote_error:
-        md.extend(["", "> Remote report fetch note: " + remote_error])
+        md.extend(["", "> Remote report fetch note: " + _md_cell(remote_error)])
 
     markdown = "\n".join(md) + "\n"
     report: Dict[str, Any] = dict(
@@ -3529,6 +3595,10 @@ def build_swarm_report(
         elapsed_seconds=row.get("elapsed_seconds", 0.0),
         cwd=row["cwd"],
         local_reservations=row["local_reservations"],
+        sync_mode=sync_mode or None,
+        sync_bytes=sync_bytes,
+        base_snapshot_id=acc.get("base_snapshot_id"),
+        forked=bool(acc.get("forked")) if "forked" in acc else None,
         worker_counts=row["worker_counts"],
         worker_total=row["worker_total"],
         workers=[

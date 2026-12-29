@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.31.1 — 2026-12-29
+
+- Fixed managed coding & fix swarm worker log capture (`_sync_managed_workers`)
+  to read StateSet Sandbox controller `output` and `error` log fields (in
+  addition to legacy `logs`/`stdout`/`text`), so `buildr swarm logs <ID>` and
+  TUI log panes always surface real remote worker output and failure reasons.
+- Parsed remote ISO-8601 worker timestamps (`started_at`, `completed_at`,
+  `duration_ms`, Python 3.8+ compatible) and synced worker telemetry (`summary`,
+  `provider`, `model`, `attempts`, `tokens`, `cost_usd`) into worker records
+  and `diagnostics`.
+- Recorded workspace sync accounting (`sync_mode`, `sync_bytes`) and CSI CoW
+  fork metadata (`base_snapshot_id`, `forked`) across managed coding, managed
+  fix, and direct coding swarms.
+- Sanitized newlines and pipe characters (`|`) inside `buildr swarm report`
+  Markdown table cells so multiline errors and worker summaries always render
+  valid GitHub-Flavored Markdown tables, and added a `Workspace Sync` row.
+
 ## 0.31.0 — 2026-12-29
 
 - Added read-only executive run reporting across all swarm modes (`build`,

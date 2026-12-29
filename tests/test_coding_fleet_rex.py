@@ -1211,6 +1211,106 @@ class CodingFleetAndRexTests(unittest.TestCase):
                     max_output_tokens_per_hour=500000,
                 ),
             )
+            # Direct mode sync & CSI fork accounting
+            self.assertIn(res["accounting"]["sync_mode"], ("snapshot_fork", "archive"))
+            self.assertGreater(res["accounting"]["sync_bytes"], 0)
+        finally:
+            store.close()
+
+    def test_managed_worker_logs_timestamps_sync_accounting_and_markdown_escaping(self):
+        """Managed swarm persists controller `output`/`error` logs, ISO timestamps, sync stats, and safe GFM reports."""
+        client = SandboxClient(base_url=self.server.url, api_key="sk-mock-stateset")
+        store = SwarmStore(self.state)
+        try:
+            # 1) Succeeding managed run: output persisted, timestamps parsed, sync & CSI fork recorded
+            ok_id = swarm_builds.create_code_swarm(
+                store,
+                dict(
+                    cwd=str(self.rust_repo),
+                    task="Fix compile error",
+                    provider="agy",
+                    auto_verify_rust=False,
+                ),
+            )
+            swarm_builds.control(
+                ok_id, client=client, poll_interval=0.02, state_root=self.state
+            )
+            ok_row = store.get_swarm(ok_id)
+            self.assertEqual(ok_row["state"], "succeeded", ok_row)
+            self.assertEqual(ok_row["accounting"]["sync_mode"], "archive")
+            self.assertGreater(ok_row["accounting"]["sync_bytes"], 0)
+            self.assertTrue(ok_row["accounting"]["forked"])
+            self.assertTrue(
+                str(ok_row["accounting"].get("base_snapshot_id") or "").startswith(
+                    "workspace-snapshot-"
+                )
+            )
+            w_ok = ok_row["workers"][0]
+            self.assertEqual(w_ok["exit_code"], 0)
+            self.assertAlmostEqual(w_ok["elapsed_seconds"], 12.5, places=1)
+            self.assertEqual(
+                w_ok["diagnostics"]["summary"], "Verified fix: cargo test passed"
+            )
+            self.assertEqual(w_ok["diagnostics"]["cost_usd"], 0.05)
+
+            ok_logs = swarm_builds.read_worker_logs(store, ok_id, w_ok["worker_id"])
+            self.assertTrue(ok_logs["available"])
+            self.assertTrue(
+                any("Verified fix: cargo test passed" in ln for ln in ok_logs["lines"])
+            )
+
+            # 2) Failed managed run where controller returns output="" and multiline/pipe error
+            self.server.state.managed_fail_reason = (
+                "warning: auth missing | fallback\n"
+                "Authentication required.\n"
+                "Please visit https://example.test/auth"
+            )
+            try:
+                fail_id = swarm_builds.create_code_swarm(
+                    store,
+                    dict(
+                        cwd=str(self.rust_repo),
+                        task="Trigger multiline auth error",
+                        provider="agy",
+                        auto_verify_rust=False,
+                    ),
+                )
+                swarm_builds.control(
+                    fail_id, client=client, poll_interval=0.02, state_root=self.state
+                )
+            finally:
+                self.server.state.managed_fail_reason = None
+
+            fail_row = store.get_swarm(fail_id)
+            self.assertEqual(fail_row["state"], "failed")
+            w_fail = fail_row["workers"][0]
+            self.assertEqual(w_fail["exit_code"], 1)
+            self.assertAlmostEqual(w_fail["elapsed_seconds"], 60.6, places=1)
+
+            fail_logs = swarm_builds.read_worker_logs(
+                store, fail_id, w_fail["worker_id"]
+            )
+            self.assertTrue(fail_logs["available"])
+            joined_logs = "\n".join(fail_logs["lines"])
+            self.assertIn("Authentication required.", joined_logs)
+            self.assertIn("https://example.test/auth", joined_logs)
+
+            # Markdown report keeps every table row on a single valid GFM line (no raw newlines/unescaped pipes)
+            rep = swarm_builds.build_swarm_report(store, fail_id)
+            self.assertEqual(rep["sync_mode"], "archive")
+            self.assertGreater(rep["sync_bytes"], 0)
+            self.assertTrue(rep["forked"])
+            md = rep["markdown"]
+            self.assertIn("| Workspace Sync | `archive`", md)
+            self.assertIn("CSI CoW `workspace-snapshot-", md)
+            self.assertIn("auth missing \\| fallback Authentication required.", md)
+            table_lines = [ln for ln in md.splitlines() if ln.startswith("|")]
+            self.assertTrue(table_lines)
+            for ln in table_lines:
+                self.assertTrue(
+                    ln.endswith("|"),
+                    f"Broken Markdown table row (likely unescaped newline): {ln!r}",
+                )
         finally:
             store.close()
 
