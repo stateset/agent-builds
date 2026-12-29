@@ -3512,6 +3512,7 @@ from .coding_swarms import (  # noqa: E402
     VALID_SIDECAR_SERVICES,
     analyze_coding_dag,
     approve_swarm_wave,
+    build_swarm_report,
     create_code_swarm,
     create_fleet_swarm,
     create_swarm_pr,

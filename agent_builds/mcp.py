@@ -46,6 +46,7 @@ SWARM_PROFILE_TOOLS = frozenset((
     'buildr_swarm_fleet',
     'buildr_swarm_verify',
     'buildr_swarm_patches',
+    'buildr_swarm_report',
     'buildr_swarm_steer',
     'buildr_swarm_approve',
     'buildr_swarm_pr',
@@ -457,8 +458,20 @@ TOOLS = [
         SWARM_FLEET_PROPS, ('request_key', 'repos'), read=False),
     tool('buildr_swarm_verify', 'Verify unified git patches collected from a coding/fix swarm (or explicit patch_files) inside isolated StateSet Sandbox sandbox-rust pods (check/clippy/test/verify, nextest/sccache, 0 local CPU/RAM slots) without modifying the local checkout. Requires a unique request_key.',
         SWARM_VERIFY_PROPS, ('request_key',), read=False),
-    tool('buildr_swarm_patches', 'Inspect unified git patches collected by a coding, fix, or fleet swarm. Set check=true to run read-only git apply --check against the local checkout without modifying files.',
-        dict(swarm_id=HANDLE, check=dict(type='boolean', default=False)), ('swarm_id',)),
+    tool('buildr_swarm_patches', 'Inspect unified git patches collected by a coding, fix, or fleet swarm. Set check=true to run read-only git apply --check against the local checkout without modifying files, and include_diff=true to return a bounded diff preview (untrusted_output).',
+        dict(
+            swarm_id=HANDLE,
+            check=dict(type='boolean', default=False),
+            include_diff=dict(type='boolean', default=False),
+            worker_id=string(64),
+            max_lines=dict(type='integer', minimum=1, maximum=2000, default=200),
+        ), ('swarm_id',)),
+    tool('buildr_swarm_report', 'Generate a read-only structured JSON and Markdown executive run report for any cloud build, coding, fix, or fleet swarm without initializing or mutating local state.',
+        dict(
+            swarm_id=HANDLE,
+            check_patches=dict(type='boolean', default=False),
+            include_remote=dict(type='boolean', default=False),
+        ), ('swarm_id',)),
     tool('buildr_swarm_steer', 'Inject live steering instructions into pending or running workers of an active cloud coding/fix swarm.',
         dict(swarm_id=HANDLE, message=string(10000), worker_id=string(64)), ('swarm_id', 'message'), read=False),
     tool('buildr_swarm_approve', 'Approve a paused wave gate in an active cloud coding swarm, optionally supplying a steering_prompt for the next wave.',
@@ -610,7 +623,7 @@ def call(name, args, read_only=False):
         )
     if name in ('buildr_swarm_get', 'buildr_swarm_list', 'buildr_swarm_wait', 'buildr_swarm_logs',
                 'buildr_swarm_cancel', 'buildr_swarm_reconcile', 'buildr_swarm_caches',
-                'buildr_swarm_patches', 'buildr_swarm_steer', 'buildr_swarm_approve', 'buildr_swarm_pr'):
+                'buildr_swarm_patches', 'buildr_swarm_report', 'buildr_swarm_steer', 'buildr_swarm_approve', 'buildr_swarm_pr'):
         from . import swarm_builds
         from .swarm_store import SwarmStore
         sw_store = SwarmStore(read_only=spec['annotations']['readOnlyHint'])
@@ -646,7 +659,19 @@ def call(name, args, read_only=False):
                     )
             if name == 'buildr_swarm_patches':
                 return swarm_builds.inspect_swarm_patches(
-                    sw_store, args['swarm_id'], check=bool(args.get('check', False))
+                    sw_store,
+                    args['swarm_id'],
+                    check=bool(args.get('check', False)),
+                    include_diff=bool(args.get('include_diff', False)),
+                    worker_id=args.get('worker_id'),
+                    max_lines=int(args.get('max_lines', 200)),
+                )
+            if name == 'buildr_swarm_report':
+                return swarm_builds.build_swarm_report(
+                    sw_store,
+                    args['swarm_id'],
+                    check_patches=bool(args.get('check_patches', False)),
+                    include_remote=bool(args.get('include_remote', False)),
                 )
             if name == 'buildr_swarm_steer':
                 return swarm_builds.steer_swarm(

@@ -677,9 +677,52 @@ def add_parser(subparsers):
         help="Run read-only `git apply --check` against the local repository without modifying files",
     )
     patches.add_argument(
+        "--diff",
+        action="store_true",
+        help="Print a bounded read-only unified diff preview for each collected patch",
+    )
+    patches.add_argument(
+        "--worker",
+        help="Filter patches to a single worker ID",
+    )
+    patches.add_argument(
+        "--max-lines",
+        type=int,
+        default=200,
+        help="Maximum diff lines to display per patch when --diff is set (default: 200)",
+    )
+    patches.add_argument(
         "--save-dir", help="Optional directory to copy patch files into"
     )
     patches.add_argument("--json", action="store_true")
+
+    # report (read-only Markdown/JSON executive summary for any swarm)
+    report = sw_sub.add_parser(
+        "report",
+        help="Generate a read-only Markdown or JSON run report for any cloud build, coding, fix, or fleet swarm",
+    )
+    report.add_argument("swarm")
+    report.add_argument(
+        "--format",
+        dest="report_format",
+        choices=("markdown", "json"),
+        default="markdown",
+    )
+    report.add_argument(
+        "--check-patches",
+        action="store_true",
+        help="Run read-only `git apply --check` for every collected patch in the report",
+    )
+    report.add_argument(
+        "--include-remote",
+        action="store_true",
+        help="Also fetch the remote StateSet Managed Swarm report when available",
+    )
+    report.add_argument(
+        "--output",
+        help="Optional file path to write the rendered report into",
+    )
+    report.add_argument("--json", action="store_true")
 
     # caches
     caches = sw_sub.add_parser(
@@ -1686,7 +1729,16 @@ def _dispatch_swarm(args):
         )
         return waited["exit_code"]
 
-    read_only = action in ("list", "show", "watch", "logs", "wait", "patches", "caches")
+    read_only = action in (
+        "list",
+        "show",
+        "report",
+        "watch",
+        "logs",
+        "wait",
+        "patches",
+        "caches",
+    )
     store = SwarmStore(read_only=read_only)
     try:
         if action == "list":
@@ -1748,6 +1800,25 @@ def _dispatch_swarm(args):
                 if args.json
                 else "\n".join(swarm_builds.format_swarm_lines(row))
             )
+            return 0
+
+        if action == "report":
+            rep = swarm_builds.build_swarm_report(
+                store,
+                args.swarm,
+                check_patches=bool(args.check_patches),
+                include_remote=bool(args.include_remote),
+            )
+            want_json = bool(args.json or args.report_format == "json")
+            rendered = json.dumps(rep, indent=2) if want_json else rep["markdown"]
+            if args.output:
+                out_path = Path(args.output).expanduser().resolve()
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                out_path.write_text(
+                    rendered if rendered.endswith("\n") else rendered + "\n",
+                    encoding="utf-8",
+                )
+            print(rendered.rstrip("\n"))
             return 0
 
         if action == "watch":
@@ -1871,7 +1942,13 @@ def _dispatch_swarm(args):
 
         if action == "patches":
             result = swarm_builds.inspect_swarm_patches(
-                store, args.swarm, check=bool(args.check), save_dir=args.save_dir
+                store,
+                args.swarm,
+                check=bool(args.check),
+                save_dir=args.save_dir,
+                include_diff=bool(args.diff),
+                worker_id=args.worker,
+                max_lines=args.max_lines,
             )
             if args.json:
                 print(json.dumps(result, indent=2))
@@ -1895,6 +1972,14 @@ def _dispatch_swarm(args):
                     )
                     if p.get("check_error"):
                         print("    " + p["check_error"][:160])
+                    if args.diff and p.get("diff"):
+                        print(p["diff"])
+                        if p.get("diff_truncated"):
+                            print(
+                                "... (truncated; showing up to {} of {} lines)".format(
+                                    args.max_lines, p.get("diff_total_lines", "?")
+                                )
+                            )
                 print(
                     "Review patches before applying explicitly with: git apply <patch-file>"
                 )

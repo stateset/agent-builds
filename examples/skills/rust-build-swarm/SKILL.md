@@ -60,8 +60,10 @@ the `buildr swarm ...` CLI, or Rex (`buildr swarm rex ...`) to:
    - Live control: `buildr_swarm_steer` (inject instructions),
      `buildr_swarm_approve` (unblock a paused wave gate), and `buildr_swarm_pr`
      (explicit draft PR creation, never auto-retried).
-   - Inspect collected patches & dry-run local cleanliness (`git apply --check`,
-     never mutates checkout): `buildr_swarm_patches` with `check: true`.
+   - Inspect collected patches, preview bounded diffs, & dry-run local
+     cleanliness (`git apply --check`, never mutates checkout):
+     `buildr_swarm_patches` with `check: true, include_diff: true`.
+   - Generate a read-only Markdown/JSON executive report: `buildr_swarm_report`.
    - Standalone Cloud Rust verification of any coding/fix swarm's patches:
      `buildr_swarm_verify` (`request_key`, `swarm_id`, `action: "verify"`,
      `test_runner: "auto"`).
