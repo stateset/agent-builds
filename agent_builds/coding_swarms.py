@@ -58,8 +58,10 @@ VALID_AGENT_MODES = ("accept-edits", "auto", "plan")
 VALID_FLEET_KINDS = ("code", "build", "code+rust")
 VALID_RUST_VERIFY_STRATEGIES = ("combined", "per_worker")
 VALID_EXECUTION_MODES = ("managed", "direct")
+VALID_INFERENCE_PROVIDERS = ("anthropic", "openai")
 DEFAULT_EXECUTION_MODE = "managed"
 DEFAULT_CODING_PROVIDER = "agy"
+_INFERENCE_SECRET_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,255}$")
 DEFAULT_CODING_BUDGET_USD = 5.0
 DEFAULT_FLEET_MAX_PARALLEL = 4
 _PROVIDER_TEMPLATES = {
@@ -544,6 +546,88 @@ def _repo_metadata(cwd):
     )
 
 
+def validate_inference_config(raw):
+    """Validate optional StateSet Sandbox LLM inference gateway configuration.
+
+    Accepts either a shorthand string (``"anthropic"``, ``"openai"``,
+    ``"both"``, or comma-separated provider names) or a dict matching
+    ``SandboxInferenceSchema`` (``{"anthropic": {"secret_name": ...},
+    "openai": {}, "max_output_tokens_per_hour": ...}``). Never holds raw keys.
+    """
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        text = raw.strip().lower()
+        if not text:
+            return None
+        parts = (
+            list(VALID_INFERENCE_PROVIDERS)
+            if text == "both"
+            else [p.strip() for p in text.split(",") if p.strip()]
+        )
+        if not parts:
+            return None
+        out: Dict[str, Any] = {}
+        for prov in parts:
+            if prov not in VALID_INFERENCE_PROVIDERS:
+                raise ValueError(
+                    "inference provider must be one of: "
+                    + ", ".join(VALID_INFERENCE_PROVIDERS)
+                )
+            out[prov] = {}
+        return out
+    if not isinstance(raw, dict):
+        raise ValueError("inference must be an object or provider name string")
+    allowed_keys = set(VALID_INFERENCE_PROVIDERS) | {"max_output_tokens_per_hour"}
+    unknown = set(raw.keys()) - allowed_keys
+    if unknown:
+        raise ValueError(
+            "Unsupported inference field(s): " + ", ".join(sorted(unknown))
+        )
+    out = {}
+    for prov in VALID_INFERENCE_PROVIDERS:
+        if prov in raw and raw[prov] is not None:
+            cfg = raw[prov]
+            if cfg is True:
+                out[prov] = {}
+            elif isinstance(cfg, dict):
+                bad = set(cfg.keys()) - {"secret_name"}
+                if bad:
+                    raise ValueError(
+                        "Unsupported inference.{} field(s): {}".format(
+                            prov, ", ".join(sorted(bad))
+                        )
+                    )
+                entry: Dict[str, Any] = {}
+                if cfg.get("secret_name") is not None:
+                    sname = str(cfg["secret_name"]).strip()
+                    if not _INFERENCE_SECRET_RE.fullmatch(sname):
+                        raise ValueError(
+                            "inference.{}.secret_name must be a valid org secret name".format(
+                                prov
+                            )
+                        )
+                    entry["secret_name"] = sname
+                out[prov] = entry
+            else:
+                raise ValueError(
+                    "inference.{} must be an object or boolean".format(prov)
+                )
+    if not any(p in out for p in VALID_INFERENCE_PROVIDERS):
+        raise ValueError(
+            "inference must name at least one provider: "
+            + ", ".join(VALID_INFERENCE_PROVIDERS)
+        )
+    if raw.get("max_output_tokens_per_hour") is not None:
+        cap = int(raw["max_output_tokens_per_hour"])
+        if not 1 <= cap <= 1_000_000_000:
+            raise ValueError(
+                "inference.max_output_tokens_per_hour must be between 1 and 1000000000"
+            )
+        out["max_output_tokens_per_hour"] = cap
+    return out
+
+
 def validate_code_spec(spec):
     """Validate and normalize a general AI coding swarm specification (read-only)."""
     from . import swarm_builds
@@ -585,6 +669,7 @@ def validate_code_spec(spec):
         raise ValueError(
             "execution_mode must be one of: " + ", ".join(VALID_EXECUTION_MODES)
         )
+    inference = validate_inference_config(spec.get("inference"))
     model = str(spec["model"]).strip() if spec.get("model") else None
     effort = str(spec["effort"]).strip() if spec.get("effort") else None
     if effort is not None and effort not in VALID_EFFORTS:
@@ -978,6 +1063,7 @@ def validate_code_spec(spec):
         focus=focus,
         provider=provider,
         execution_mode=execution_mode,
+        inference=inference,
         model=model,
         effort=effort,
         agent_mode=agent_mode,
@@ -1041,6 +1127,7 @@ def plan_coding_swarm(spec):
         task=validated["task"],
         provider=validated["provider"],
         execution_mode=validated["execution_mode"],
+        inference=validated.get("inference"),
         egress_profile=validated["egress_profile"],
         budget=dict(
             max_usd=validated["budget_usd"],
@@ -1114,6 +1201,12 @@ def create_code_swarm(store, spec):
         accounting=dict(
             provider=validated["provider"],
             execution_mode=validated["execution_mode"],
+            inference_providers=[
+                p
+                for p in VALID_INFERENCE_PROVIDERS
+                if isinstance(validated.get("inference"), dict)
+                and p in validated["inference"]
+            ],
             preset=validated["preset"],
             auto_verify_rust=validated["auto_verify_rust"],
         ),
@@ -1270,6 +1363,7 @@ def validate_fleet_spec(spec):
             "focus",
             "provider",
             "execution_mode",
+            "inference",
             "model",
             "effort",
             "agent_mode",

@@ -1,5 +1,8 @@
 # Unified AI Coding Swarms + Cloud Rust Builds (CLI, MCP, and Rex)
 
+> New to swarms? Start with the step-by-step
+> [Getting Started Guide](GETTING_STARTED_SWARMS.md).
+
 Buildr unifies **StateSet Sandbox** managed coding-agent swarms and **Cloud Rust
 Build Swarms** under a single zero-dependency CLI, stdio MCP server, terminal
 dashboard (View 16), and first-class **Rex** integration — while reserving **0
@@ -21,6 +24,10 @@ local CPU/RAM slots**.
      wave-by-wave Buildr orchestration directly over StateSet Sandboxes via
      base64 `/files` staging and supervised `/processes`, ideal for any backend
      or custom harness workflows).
+   - Supports **zero-key-in-pod LLM Inference Gateway** routing via
+     `--inference anthropic|openai|both` (`--inference-secret`,
+     `--max-output-tokens-per-hour`, or MCP `inference: {"anthropic": {}}`) so
+     provider API keys never enter sandbox pod environments.
    - Collects unified git diffs locally under
      `~/.local/state/agent-builds/swarms/<id>/patches/` — **never auto-mutates
      your local checkout**.

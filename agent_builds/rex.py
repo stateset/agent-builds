@@ -428,6 +428,9 @@ rex.action({{
     task = "string",
     preset = "string?",
     provider = "string?",
+    execution_mode = "string?",
+    inference = "string?",
+    rust_verify_strategy = "string?",
     budget_usd = "number?",
   }},
   run = function(ctx, args)
@@ -443,6 +446,18 @@ rex.action({{
       table.insert(cmd, "--preset")
       table.insert(cmd, args.preset)
     end
+    if args and args.execution_mode and args.execution_mode ~= "" then
+      table.insert(cmd, "--execution-mode")
+      table.insert(cmd, args.execution_mode)
+    end
+    if args and args.inference and args.inference ~= "" then
+      table.insert(cmd, "--inference")
+      table.insert(cmd, args.inference)
+    end
+    if args and args.rust_verify_strategy and args.rust_verify_strategy ~= "" then
+      table.insert(cmd, "--rust-verify-strategy")
+      table.insert(cmd, args.rust_verify_strategy)
+    end
     return rex.call("session.new_split", {{
       session_id = ctx and ctx.session_id or nil,
       block_id = ctx and ctx.block_id or nil,
@@ -452,6 +467,36 @@ rex.action({{
       cwd = cwd,
       keep_open = true,
       command = cmd,
+    }})
+  end,
+}})
+
+rex.action({{
+  name = "buildr_swarm_verify_patches",
+  title = "Buildr: Verify Swarm Patches on sandbox-rust",
+  args = {{
+    swarm_id = "string",
+    action = "string?",
+    test_runner = "string?",
+  }},
+  run = function(ctx, args)
+    local cwd = (ctx and ctx.cwd) or "."
+    local act = (args and args.action) or "verify"
+    local runner = (args and args.test_runner) or "auto"
+    return rex.call("session.new_split", {{
+      session_id = ctx and ctx.session_id or nil,
+      block_id = ctx and ctx.block_id or nil,
+      direction = "right",
+      ratio = 40,
+      label = "Verify " .. string.sub(args.swarm_id, 1, 12),
+      cwd = cwd,
+      keep_open = true,
+      command = {{
+        BUILDR, "swarm", "verify", args.swarm_id,
+        "--action", act,
+        "--test-runner", runner,
+        "--sccache", "auto",
+      }},
     }})
   end,
 }})

@@ -182,6 +182,7 @@ split panes. See the [TUI guide](docs/tui.md) for browsing and inspection contro
 | Representative workflow comparisons | [Workflow studies](docs/workflow-studies.md) |
 | Optional worker backends | [Workers](docs/workers.md) |
 | Cloud Rust build swarms (StateSet Sandbox) | [Cloud Rust Swarms](docs/swarm-builds.md) |
+| Getting started: coding & Rust build swarms | [Getting Started with Swarms](docs/GETTING_STARTED_SWARMS.md) |
 | AI coding swarms, fleets, patch verify & Rex | [Coding & Rust Swarms](docs/CODING_AND_RUST_SWARMS.md) |
 | Queue coordination and compatibility | [Scaling](docs/scaling.md) |
 | Real runner processes and retained correctness evidence | [Process-scale checks](docs/process-scale.md) |

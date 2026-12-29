@@ -626,7 +626,10 @@ class CodingFleetAndRexTests(unittest.TestCase):
             self.assertIn('name = "buildr_swarms_dashboard"', lua)
             self.assertIn('name = "buildr_rust_verify"', lua)
             self.assertIn('name = "buildr_code_fanout"', lua)
+            self.assertIn('name = "buildr_swarm_verify_patches"', lua)
             self.assertIn('name = "buildr_swarm_watch"', lua)
+            self.assertIn('execution_mode = "string?"', lua)
+            self.assertIn('inference = "string?"', lua)
         finally:
             if old_bin is None:
                 os.environ.pop("BUILDR_REX_BIN", None)
@@ -760,7 +763,7 @@ class CodingFleetAndRexTests(unittest.TestCase):
         pr_info = pr_res["structuredContent"]["pull_request"]
         self.assertIn("github.com", pr_info.get("url") or pr_info.get("pr_url") or "")
 
-        # 8. Direct execution mode offline plan via MCP
+        # 8. Direct execution mode + zero-key-in-pod inference gateway offline plan via MCP
         dplan = self._call(
             proc,
             "buildr_swarm_code_plan",
@@ -768,12 +771,23 @@ class CodingFleetAndRexTests(unittest.TestCase):
                 cwd=str(self.rust_repo),
                 task="Fix compile error",
                 execution_mode="direct",
+                inference=dict(
+                    anthropic=dict(secret_name="ANTHROPIC_PROD"),
+                    max_output_tokens_per_hour=500000,
+                ),
                 auto_verify_rust=True,
             ),
             req_id=14,
         )["result"]
         self.assertFalse(dplan["isError"], dplan)
         self.assertEqual(dplan["structuredContent"]["execution_mode"], "direct")
+        self.assertEqual(
+            dplan["structuredContent"]["inference"],
+            dict(
+                anthropic=dict(secret_name="ANTHROPIC_PROD"),
+                max_output_tokens_per_hour=500000,
+            ),
+        )
 
     def test_cli_coding_fleet_verify_rex_and_mcp_config(self):
         # presets
@@ -1020,6 +1034,10 @@ class CodingFleetAndRexTests(unittest.TestCase):
                     cwd=str(self.rust_repo),
                     execution_mode="direct",
                     provider="agy",
+                    inference=dict(
+                        anthropic=dict(secret_name="ANTHROPIC_PROD"),
+                        max_output_tokens_per_hour=250000,
+                    ),
                     env=dict(
                         PATH=str(fake_bin) + os.pathsep + os.environ.get("PATH", "")
                     ),
@@ -1055,6 +1073,14 @@ class CodingFleetAndRexTests(unittest.TestCase):
 
             workers_by_id = {w["worker_id"]: w for w in res["workers"]}
             self.assertEqual(workers_by_id["fixer"]["state"], "succeeded")
+            fixer_sb = self.server.state.sandboxes[workers_by_id["fixer"]["sandbox_id"]]
+            self.assertEqual(
+                fixer_sb["inference"],
+                dict(
+                    anthropic=dict(secret_name="ANTHROPIC_PROD"),
+                    max_output_tokens_per_hour=250000,
+                ),
+            )
             self.assertEqual(workers_by_id["fixer"]["diagnostics"]["attempts"], 2)
             self.assertTrue(workers_by_id["fixer"]["diagnostics"]["verified"])
             self.assertEqual(workers_by_id["reviewer"]["state"], "succeeded")
@@ -1091,7 +1117,23 @@ class CodingFleetAndRexTests(unittest.TestCase):
                 swarm_builds.create_swarm_pr(store, code_id, client=client)
             self.assertIn("direct sandbox execution", str(ctx.exception))
 
-            # CLI --direct flag works cleanly with --plan
+            # format_swarm_lines surfaces execution_mode=direct and inference providers (never secrets)
+            rendered = "\n".join(swarm_builds.format_swarm_lines(res))
+            self.assertIn("mode=direct", rendered)
+            self.assertIn("inference=anthropic", rendered)
+            self.assertNotIn("ANTHROPIC_PROD", rendered)
+
+            # Inference validation rejects bad secret names and forwards valid shorthand/dicts
+            self.assertEqual(
+                swarm_builds.validate_inference_config("both"),
+                dict(anthropic={}, openai={}),
+            )
+            with self.assertRaises(ValueError):
+                swarm_builds.validate_inference_config(
+                    dict(anthropic=dict(secret_name="bad secret!"))
+                )
+
+            # CLI --direct + --inference flags work cleanly with --plan
             cli_plan = self._run_cli(
                 "swarm",
                 "fanout",
@@ -1100,11 +1142,25 @@ class CodingFleetAndRexTests(unittest.TestCase):
                 "--task",
                 "Fix compile error",
                 "--direct",
+                "--inference",
+                "anthropic",
+                "--inference-secret",
+                "ANTHROPIC_PROD",
+                "--max-output-tokens-per-hour",
+                "500000",
                 "--plan",
                 "--json",
             )
             self.assertEqual(cli_plan.returncode, 0, cli_plan.stderr)
-            self.assertEqual(json.loads(cli_plan.stdout)["execution_mode"], "direct")
+            parsed_cli_plan = json.loads(cli_plan.stdout)
+            self.assertEqual(parsed_cli_plan["execution_mode"], "direct")
+            self.assertEqual(
+                parsed_cli_plan["inference"],
+                dict(
+                    anthropic=dict(secret_name="ANTHROPIC_PROD"),
+                    max_output_tokens_per_hour=500000,
+                ),
+            )
         finally:
             store.close()
 
