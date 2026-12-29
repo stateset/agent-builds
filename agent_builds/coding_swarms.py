@@ -1633,13 +1633,12 @@ _DIRECT_PROVIDER_LAUNCHERS: Dict[str, str] = {
             'run_dir="$workdir/$STATESET_AGENT_RUN_REL"',
             'mkdir -p "$run_dir"',
             'prompt_file="$run_dir/prompt.md"',
-            "set -- --output-format stream-json --dangerously-skip-permissions",
+            'set -- --output-format stream-json --mode "${AGY_MODE:-auto}" --dangerously-skip-permissions',
             'if [ -n "${AGY_MODEL:-}" ]; then set -- "$@" --model "$AGY_MODEL"; fi',
             'if [ -n "${AGY_EFFORT:-}" ]; then set -- "$@" --effort "$AGY_EFFORT"; fi',
-            'if [ -n "${AGY_MODE:-}" ]; then set -- "$@" --mode "$AGY_MODE"; fi',
             'if [ -f "$run_dir/started" ]; then set -- "$@" --continue; fi',
             ': > "$run_dir/started"',
-            'agy "$@" "$(cat "$prompt_file")"',
+            'agy "$@" --print="$(cat "$prompt_file")"',
             "status=$?",
             'printf "%s\\n" "$status" > "$run_dir/exit_code"',
             'exit "$status"',
@@ -2080,7 +2079,10 @@ def _run_direct_coding_worker(
             return dict(worker_id=wid, state="cancelled", patch=None, summary="")
 
         stage_files = [
-            dict(path=run_abs + "/prompt.md", content=current_prompt.encode("utf-8"))
+            dict(path=run_abs + "/prompt.md", content=current_prompt.encode("utf-8")),
+            dict(
+                path=run_abs + "/launcher.sh", content=(launcher + "\n").encode("utf-8")
+            ),
         ]
         if attempt == 0 and sys_prompt and provider != "agy":
             stage_files.append(
@@ -2090,7 +2092,7 @@ def _run_direct_coding_worker(
             client.write_files(sandbox_id, stage_files)
             proc = client.start_process(
                 sandbox_id,
-                ["bash", "-c", launcher],
+                ["bash", run_rel + "/launcher.sh"],
                 working_dir="/workspace",
                 env=worker_env,
                 name="buildr-code-{}-a{}".format(wid, attempt + 1)[:63],
