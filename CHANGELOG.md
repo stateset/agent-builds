@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.29.1 — 2026-12-28
+
+- Fix direct cloud coding launcher (`execution_mode="direct"`) to stage
+  `launcher.sh` via base64 `/files` and invoke `["bash", "<run_rel>/launcher.sh"]`
+  rather than passing multiline scripts in `POST /sandbox/:id/processes`
+  arguments (which StateSet Sandbox rejects for control characters), and invoke
+  `agy` with `--mode "${AGY_MODE:-auto}" --print="$(cat "$prompt_file")"` to
+  match the live `agy` CLI contract.
+
 ## 0.29.0 — 2026-12-28
 
 - Added **Direct Cloud Sandbox Coding Engine** (`execution_mode="direct"` /

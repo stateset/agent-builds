@@ -764,6 +764,15 @@ def _make_handler(state):
                         return self._send_error(*err)
                     return self._send_json(200, res)
                 if len(parts) == 5 and parts[4] == "processes":
+                    cmd = body.get("command")
+                    if isinstance(cmd, list) and any(
+                        any(c in str(a) for c in ("\n", "\r", "\t")) for a in cmd
+                    ):
+                        return self._send_error(
+                            400,
+                            "VALIDATION_ERROR",
+                            "Command argument must not contain control characters",
+                        )
                     res, err = state.start_process(sb_id, body)
                     if err:
                         return self._send_error(*err)
